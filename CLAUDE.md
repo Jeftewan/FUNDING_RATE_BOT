@@ -269,6 +269,18 @@ medir ρ real con `scripts/execution_decomp.py`. Si ρ ≈ 1, volver a 45 s.
   automática no soporta top-ups. `_pos_to_dict` ahora incluye `job_id` (el fallback de `position_token` lo usaba).
   Tests: `tests/test_topup.py`.
 
+### BULLA #60 y FIGHT #53 (user 2): SL con la límite Kyber ya llenada (2026-11-30, rama `fix/bulla60-fight53`)
+- Las dos salieron por SL y la venta límite Kyber vendió el 100 % del spot. **BULLA #60** (job #50, 26-nov, antes del
+  PR #129): Kyber llenó 3 s antes de que corriera el job, pero su API aún decía `spot_filled 0` → `user_history` #57
+  registró solo la pierna perp (precio −146.71, neto −142.71). Lo real: precio −2.23, neto **+1.76**.
+- **FIGHT #53** (job #54, 29-nov): la límite llenaba mientras el bot vendía el remanente que aún veía en la wallet; el
+  swap revirtió (`Return amount is not enough`), la relectura tardía dejó el cierre `complete`, pero el error pasó a
+  `partial_note` → job `failed` y la posición quedó `active` con cantidades 0. Real: precio −3.64, neto **+1.68**.
+- Fix: `trade_executor._close_spot_perp` ignora el error del swap si los fills tardíos de la límite dejaron la wallet
+  en polvo (`exec.ignored_spot_error`). `settle_position.py --hist N` corrige una fila ya cerrada (re-mide SL, límite
+  Kyber y funding hasta el SL) y el funding de `settle` se corta en el SL. Aplicar: `--pos 53 --with-partials` y
+  `--hist 57`, con `--railway` y luego `--apply`.
+
 ### ARIA #56: token Alpha offline y leverage Alpha 1x (2026-11-10)
 - SL disparado (trigger 0.21011, llenó +0.33 %) y venta Kyber llenada; el cierre del vigilante falló porque ARIA pasó a
   `offline`. Liquidada con `scripts/settle_position.py --pos N --railway [--apply]` → `user_history` #52: funding

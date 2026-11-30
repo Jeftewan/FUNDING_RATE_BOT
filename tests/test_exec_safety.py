@@ -629,6 +629,45 @@ def test_naked_close_counts_late_kyber_fills_and_receipt_amounts(bsc_env, klo, m
     assert ob.erc20_balance(tok, me) == 0
 
 
+@pytest.mark.parametrize("lo_fill, complete", [(1000, True), (700, False)])
+def test_naked_close_swap_revert_covered_by_late_limit_fills(bsc_env, klo, monkeypatch, lo_fill, complete):
+    """FIGHT #53 (2026-11-29): con el short ya cerrado por el SL, el swap del remanente revierte
+    ("Return amount is not enough") porque la límite cancelada se lleva esos tokens a la vez.
+    Si la límite vendió todo y la wallet quedó vacía, el cierre es completo (antes: job
+    `failed` y la posición activa con cantidades 0). Si queda spot, sigue siendo parcial."""
+    from exchanges import onchain_bsc as ob
+    from tests import test_onchain_bsc as t
+    close, ex = bsc_env
+    k = klo(status="open")
+    tok = t.TOKEN["address"].lower()
+
+    def send(wallet, tx, agg=None, **kw):
+        chain = close.box["agg"].c
+        if not k.order.get("filledMakingAmount"):       # la límite llena en el mismo intervalo
+            chain.bal[tok] -= lo_fill * 10 ** 18
+            k.order.update(filledMakingAmount=str(lo_fill * 10 ** 18),
+                           filledTakingAmount=str(2 * lo_fill * 10 ** 18))
+        raise RuntimeError("simulación revertida: execution reverted: Return amount is not enough")
+    monkeypatch.setattr(ob, "_sign_and_send", send)
+    monkeypatch.setattr(ob.time, "sleep", lambda s: None)
+
+    real_close = te.execute_close
+    monkeypatch.setattr(te, "execute_close", lambda creds, pos, **kw: real_close(
+        creds, {**pos, "protection": {"spot": dict(SPOT_LO)}}, **kw))
+    res = close(real_impact=0.0, oracle_impact=None, short=0, qty=1000.0)
+
+    assert res["ok"], res
+    assert res["protection_filled"]["spot_filled"] == pytest.approx(lo_fill)
+    assert res["protection_filled"]["late_fill"] is True
+    if complete:
+        assert res["complete"] and "partial_note" not in res, res
+        assert "Return amount" in res["exec"]["ignored_spot_error"]
+        assert res["remaining_spot"] == 0
+    else:
+        assert "Return amount" in (res.get("partial_note") or ""), res
+        assert "ignored_spot_error" not in res["exec"]
+
+
 def test_hedged_close_does_not_wait_for_kyber_signature(bsc_env, klo, monkeypatch):
     """Con el short vivo y la límite sin fills (cierre normal o rebalanceo) no se espera a que
     venza la firma del operador: serían minutos sin seguros."""
