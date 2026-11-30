@@ -2006,6 +2006,7 @@ def _close_spot_perp(creds_by_exchange, position, dry_run, ctx, twap, spot_leg_f
     # el mínimo vendible es polvo: cuenta como vendido (si no, la posición quedaría
     # trabada y cada cierre posterior fallaría con "nada ejecutado").
     remaining = max(0.0, spot_to_sell - state["sold"])
+    ignored_error = None
     fully_sold = (spot_to_sell <= 0 or state["sold"] >= spot_to_sell * 0.999
                   or (not error and not ctx.cancelled() and _is_dust(leg, remaining, ref)))
     if onchain and prot_fill.get("bsc_lo"):
@@ -2026,6 +2027,10 @@ def _close_spot_perp(creds_by_exchange, position, dry_run, ctx, twap, spot_leg_f
             left = None
         if left is not None and _is_dust(leg, left, ref):
             fully_sold = True
+            if error and prot_fill.get("late_fill"):
+                # FIGHT #53: el swap del remanente revirtió porque la límite se llevaba esos
+                # tokens a la vez; con la wallet vacía no es un cierre parcial.
+                ignored_error, error = str(error), None
     if hedger.failed is None:
         target = perp_to_close if fully_sold else state["sold"] * ratio
         hedger.target(target, force_all=fully_sold)
@@ -2065,6 +2070,8 @@ def _close_spot_perp(creds_by_exchange, position, dry_run, ctx, twap, spot_leg_f
     if getattr(leg, "swaps", None):
         res["exec"]["swaps"] = leg.swaps
         res["exec"]["slices_plan"] = twap
+    if ignored_error:
+        res["exec"]["ignored_spot_error"] = ignored_error
     if error or ctx.cancelled():
         res["partial_note"] = str(error) if error else "Cancelado por el usuario"
     return res

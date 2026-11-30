@@ -108,8 +108,9 @@ def _partial_swaps(pos, token, address):
     return sold, usdt, fee, txs
 
 
-def settle(app, pos_id, with_partials=False):
-    """→ (pos, res, info) con los fills reales; aborta si no está liquidada en el exchange."""
+def settle(app, pos_id, with_partials=False, allow_closed=False):
+    """→ (pos, res, info) con los fills reales; aborta si no está liquidada en el exchange.
+    allow_closed: la posición ya está cerrada en basyo (--hist): se re-miden sus fills."""
     from core.db_models import UserPosition, UserWallet
     from core.db_persistence import DBPersistence
     from exchanges import trade_executor as te
@@ -118,8 +119,8 @@ def settle(app, pos_id, with_partials=False):
 
     with app.app_context():
         row = UserPosition.query.get(pos_id)
-        if not row or row.status != "active":
-            sys.exit(f"posición {pos_id} no existe o no está activa")
+        if not row or row.status != ("closed" if allow_closed else "active"):
+            sys.exit(f"posición {pos_id} no existe o no está {'cerrada' if allow_closed else 'activa'}")
         dbp = DBPersistence()
         pos = dbp._pos_to_dict(row)
         uid = row.user_id
@@ -136,7 +137,8 @@ def settle(app, pos_id, with_partials=False):
     perp.load_time_difference()
     te._ensure_markets(perp)
 
-    short = te._open_perp_size(perp, perp_sym, "short")
+    # Ya cerrada (--hist): un short vivo del símbolo sería otra posición de la cuenta.
+    short = 0.0 if allow_closed else te._open_perp_size(perp, perp_sym, "short")
     if short is None or short > 0:
         sys.exit(f"El short sigue abierto o no se pudo leer (short={short}): no está liquidada")
 
@@ -187,6 +189,8 @@ def settle(app, pos_id, with_partials=False):
     # Funding real del exchange desde la entrada.
     entry_ms = int(pos.get("entry_time") or 0)
     income = BinanceAccount(creds).funding_income(sym, entry_ms)
+    if sl_ts:      # sin short tras el SL: lo posterior es de otra posición del símbolo
+        income = [r for r in income if r["ts"] <= sl_ts * 1000 + 60_000]
     funding = round(sum(r["amount"] for r in income), 8)
 
     spot_entry = float(pos.get("spot_entry_price") or 0)
@@ -217,9 +221,40 @@ def settle(app, pos_id, with_partials=False):
     return pos, res, info
 
 
+def _hist_row(app, hist_id):
+    from core.db_models import UserHistory
+    with app.app_context():
+        h = UserHistory.query.get(hist_id)
+        if not h or not h.position_id:
+            sys.exit(f"user_history #{hist_id} no existe o no tiene position_id")
+        return {"position_id": h.position_id, "earned": float(h.earned or 0), "fees": float(h.fees or 0),
+                "net_earned": float(h.net_earned or 0), "price_pnl": h.price_pnl}
+
+
+def _apply_hist(app, hist_id, pos_id, funding, fees, net, res):
+    """Reemplaza en la fila cerrada el PnL de precio, las fees y el neto por los re-medidos."""
+    from core.database import db
+    from core.db_models import UserHistory, UserPosition
+    with app.app_context():
+        h, p = UserHistory.query.get(hist_id), UserPosition.query.get(pos_id)
+        old = (h.earned, h.price_pnl, h.fees, h.net_earned)
+        ej = {**(h.exec_json or {}), **res["exec"], "protection_filled": res["protection_filled"]}
+        h.earned, h.price_pnl, h.fees, h.net_earned = funding, res["price_pnl"], fees, net
+        h.exec_json = ej
+        p.earned_real, p.realized_price_pnl, p.exit_fees_real = funding, res["price_pnl"], res["exit_fees_usd"]
+        h.notes = (h.notes or "") + (f"Corregida con scripts/settle_position.py --hist {hist_id} @ "
+                                     f"{datetime.now().isoformat()}: earned/price_pnl/fees/net {old} → "
+                                     f"{(round(funding, 6), res['price_pnl'], round(fees, 6), round(net, 6))} "
+                                     f"(venta límite Kyber llenada antes del cierre y no registrada)\n")
+        db.session.commit()
+        print(f"Escrito: user_history #{h.id} net {h.net_earned:+.4f} price_pnl {h.price_pnl:+.4f} fees {h.fees:.4f}")
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--pos", type=int, required=True)
+    ap.add_argument("--pos", type=int)
+    ap.add_argument("--hist", type=int, help="corrige una fila de user_history YA cerrada con solo una pierna "
+                                             "(BULLA #60: la límite Kyber llenó antes de que su API lo reportara)")
     ap.add_argument("--apply", action="store_true", help="escribe en la DB (por defecto dry-run)")
     ap.add_argument("--railway", action="store_true", help="toma FERNET_KEY de Railway (no se imprime)")
     ap.add_argument("--with-partials", action="store_true",
@@ -230,8 +265,13 @@ def main():
     _load_env()
     if args.railway:
         _railway_env()
+    if (args.pos is None) == (args.hist is None):
+        ap.error("usa --pos N (posición activa) o --hist N (fila ya cerrada)")
     app = _app()
-    pos, res, info = settle(app, args.pos, with_partials=args.with_partials)
+    hist = _hist_row(app, args.hist) if args.hist else None
+    if hist:
+        args.pos = hist["position_id"]
+    pos, res, info = settle(app, args.pos, with_partials=args.with_partials, allow_closed=bool(hist))
 
     entry_fees = float(pos.get("entry_fees_real") if pos.get("entry_fees_real") is not None
                        else pos.get("entry_fees") or 0)
@@ -257,8 +297,15 @@ def main():
           f"(basis de salida {res['exec']['exit_basis_pct']:+.3f} %)")
     print(f"  Fees: entrada {entry_fees:.4f} + salida {res['exit_fees_usd']:.4f} = {fees:.4f}")
     print(f"  NETO: {net:+.4f} USD")
+    if hist:
+        print(f"  user_history #{args.hist} registrado: earned {hist['earned']:+.4f} price_pnl {hist['price_pnl']} "
+              f"fees {hist['fees']:.4f} net {hist['net_earned']:+.4f}")
     if not args.apply:
         print("DRY-RUN: nada escrito (usa --apply)")
+        return
+
+    if hist:
+        _apply_hist(app, args.hist, args.pos, funding, fees, net, res)
         return
 
     from core.database import db
