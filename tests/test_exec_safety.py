@@ -695,3 +695,72 @@ def test_bsc_final_fills_waits_until_signature_expires(klo, monkeypatch):
     monkeypatch.setattr(te.time, "sleep", sleep)
     assert te._bsc_final_fills(WALLET_BSC, SPOT_LO) == (pytest.approx(500.0), pytest.approx(1000.0))
     assert slept and 30 <= slept[0] <= 36
+
+
+# ── BULLA 2026-12-05: ADL en un desplome ─────────────────────────────────────────
+def test_watcher_sells_spot_after_adl_without_flag(env, monkeypatch):
+    """Short cerrado con el precio bajo su entrada (ADL) → venta inmediata aunque
+    AUTO_UNWIND_ON_LIQ esté apagado."""
+    ex = SafeEx()
+    app, runner, uid = _env_with(monkeypatch, env, ex)
+    pos_id = _open(runner, app, uid)
+    ex.short = 0.0
+    ex.book["BTC/USDT:USDT"] = (50.0, 50.1)               # −50 % desde la entrada
+    from execution.protection import ProtectionWatcher
+    alerts, submitted = [], []
+    monkeypatch.setattr(runner, "_alert", lambda u, s, m, **k: alerts.append(k.get("typ")))
+    monkeypatch.setattr(runner, "submit", lambda u, kind, p: submitted.append(p) or 77)
+    monkeypatch.delenv("AUTO_UNWIND_ON_LIQ", raising=False)
+    ProtectionWatcher(runner).tick()
+    assert submitted and submitted[0]["trigger"] == "adl"
+    assert submitted[0]["position_id"] == int(pos_id) and "NAKED_SPOT" in alerts
+
+
+def test_naked_slice_simulated_revert_retries(bsc_env, monkeypatch):
+    """BULLA #68: el 4.º tramo falló con "simulación revertida" (SwapReverted) y no se
+    reintentaba porque el chequeo buscaba el texto "revertido"."""
+    from exchanges import onchain_bsc as ob
+    close, ex = bsc_env
+    orig, calls = ob.BscSpotLeg._swap, {"n": 0}
+
+    def flaky(self, *a, **k):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise ob.SwapReverted("simulación revertida: Return amount is not enough")
+        return orig(self, *a, **k)
+    monkeypatch.setattr(ob.BscSpotLeg, "_swap", flaky)
+    res = close(real_impact=0.0, oracle_impact=None, short=0)
+    assert res["ok"] and res["spot_sold"] == pytest.approx(500), res
+    assert len(res["exec"]["exit_swaps"]) == ob.EXIT_SLICES
+
+
+@pytest.mark.parametrize("perp_px,gaps", [(1.0, 0), (2.5, 3)])
+def test_naked_exit_skips_pause_when_price_fell(bsc_env, monkeypatch, perp_px, gaps):
+    """Short ido con el perp bajo la entrada (2.0) → tramos seguidos; al alza (SL) → pausas."""
+    from exchanges import onchain_bsc as ob
+    close, ex = bsc_env
+    ex.book["XYZ/USDT:USDT"] = (perp_px, perp_px * 1.001)
+    slept = []
+    monkeypatch.setattr(te.time, "sleep", lambda s: slept.append(s))
+    res = close(real_impact=0.0, oracle_impact=None, short=0)
+    assert res["ok"] and res["spot_sold"] == pytest.approx(500), res
+    assert slept.count(ob.EXIT_SLICE_GAP) == gaps
+
+
+def test_settle_perp_buys_counts_adl_and_stops_at_qty():
+    """settle_position --fills: recompras reales del short (rebalanceo + ADL con fee 0)."""
+    import importlib.util
+    import pathlib
+    spec = importlib.util.spec_from_file_location(
+        "settle_position", pathlib.Path(__file__).resolve().parent.parent / "scripts" / "settle_position.py")
+    sp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sp)
+    trades = [
+        {"id": 1, "side": "sell", "amount": 100, "price": 1.0, "timestamp": 1000, "fee": {"cost": 0.05, "currency": "USDT"}},
+        {"id": 2, "side": "buy", "amount": 30, "price": 1.5, "timestamp": 2000, "fee": {"cost": 0.02, "currency": "USDT"}},
+        {"id": 3, "side": "buy", "amount": 70, "price": 0.4, "timestamp": 3000, "fee": {"cost": 0.0, "currency": "USDT"}},
+        {"id": 4, "side": "buy", "amount": 50, "price": 0.1, "timestamp": 9000, "fee": {"cost": 0.01, "currency": "USDT"}},
+    ]
+    gross, cost, fee, last, ids = sp._perp_buys(trades, 100)
+    assert gross == pytest.approx(100) and cost == pytest.approx(30 * 1.5 + 70 * 0.4)
+    assert fee == pytest.approx(0.02) and last == 3 and ids == ["2", "3"]

@@ -1,8 +1,26 @@
 # CLAUDE.md — Funding Rate Arbitrage Bot
 
-Estado del proyecto al **2026-11-26** (rama `feat/unified-20261126`: rebalanceo spot→margen y botones de Telegram, BULLA #61 —fills tardíos de Kyber— y consenso calibrado).
+Estado del proyecto al **2026-12-11** (rama `fix/bulla-adl-20261211`: ADL y spot desnudo de BULLA #67/#68).
 
 ---
+
+## BULLA #67/#68: desplome, ADL y spot desnudo (2026-12-11, rama `fix/bulla-adl-20261211`)
+
+`reports/bulla_adl_20261211.md`. 12-05 04–08 UTC BULLA cayó ~90 %; a las 05:59:36 Binance cerró ambos shorts por
+**ADL** (fee 0, "maker", a ~0.0405, sobre el mercado). #68 (user 5): el cierre armado vendió el spot desnudo cada
+10 min (0.0277 → 0.0071) y el 4.º tramo no se reintentó (2,432 BULLA sueltos). #67 (user 2): solo alertas; el usuario
+vendió a mano el 12-09 (48.75 USDT) y la DB quedó `active`. Neto real ≈ −203 (#67) y ≈ −243 (#68).
+- **No es el rebalanceo** (vendió con basis +8.6/+15.9 % en la mecha del 12-04, −20/−59, pero ahorró ≈ +85/+64 en el
+  desplome) **ni el modelo** (funding cobrado = predicho). Es la cola Alpha: ADL + spot desnudo en caída.
+- Fixes: reintento del tramo desnudo por `SwapReverted` (`_naked_swap`); short ido con el precio bajo la entrada →
+  venta sin pausas (`_falling_naked`, `naked_exit(fast=True)`) y el vigilante la lanza **siempre** (`trigger: "adl"`,
+  sin `AUTO_UNWIND_ON_LIQ`; decisión del usuario). `settle_position.py --fills [--spot-tx H]` liquida sin SL llenado.
+- Guarda de basis del rebalanceo **no pasa** (`profit_study.py --guard` → `reports/rebalance_basis_guard_20261211.md`,
+  criterio pre-registrado, base R2 60 % de prod): 1x Δ +0.01 pp (IC [−0.005, +0.033] o 3/5 trimestres), 2x
+  −0.02/−0.03 pp. El rebalanceo queda igual; no repetir con umbrales 1–4 %. Hipótesis abiertas: funding extremo Alpha como señal de colapso; monitorear `adlQuantile`.
+- **Modelo: no re-entrenar** (`reports/ml_health_20261211.md`): IC 0.80 vs 0.68 heurístico, uplift +0.12
+  [+0.11, +0.13] OOS purgado, sin degradación semanal; alerta: PSI de `volume` 0.32. `live_performance_20261211.md`:
+  predicho 44.0 % vs funding 35.8 % (ponderado), brecha de ejecución (precio) 31 pp. Próximo chequeo ~2026-12-26.
 
 ## Consenso calibrado contra el éxito real (2026-11-26, rama `feat/consensus-calibrated`)
 
@@ -183,6 +201,11 @@ Variante R2 de `reports/profit_study_20261117.md` (eventos de SL 22 % → 1–4 
 - **Validación antes de habilitar**: `POST /api/positions/<id>/rebalance` `{fraction, confirm:true}` sobre una posición
   chica → medir latencia venta→margen. Si > 15 min no habilitar (el estudio pierde a 45 min). Alpha sigue en 1x hasta
   ≥ 5 rebalanceos reales.
+- **Primera validación real (2026-12-02, job #58, FIGHT #66, user 2, 100 USD 1x, f 0.4)**: `done` en 94 s;
+  venta→margen **45 s** (envío BSC → crédito Binance 31 s); 19.93 USD vendidos, 19.92 al margen; costo 0.07 USD
+  (fees 0.024 + precio −0.042). Piernas 1,135.2 / 1,135 (short real 1,135), sin drift. El primer swap revirtió en la
+  simulación y se recotizó (normal). La tarjeta muestra "Short real" del snapshot (sync 5 min): tras rebalancear
+  puede verse el short viejo hasta el próximo sync. → latencia ≪ 15 min: se puede habilitar `REBALANCE_ENABLED=1`.
 - **Reproducción con los SL reales (2026-11-26, velas MARK 1m, latencia 15 min)**: BULLA #61 (1x, SL a 0.06153 llenó
   0.06304, precio −23.5 USD): un rebalanceo a las 12:15 UTC (MARK 0.0512, f 30 %, ~220 USD de spot) sube la liq de
   0.0680 a 0.0763 **sin** el depósito y a 0.0975 con él (SL 0.0883) → el pico de 0.06416 no lo toca. ARIA #56 (2x):

@@ -221,6 +221,117 @@ def settle(app, pos_id, with_partials=False, allow_closed=False):
     return pos, res, info
 
 
+def _perp_buys(trades, qty):
+    """Recompras del short (BUY) en orden, hasta `qty`: (gross, cost, fee_usd, ts último, ids).
+    Incluye el ADL (Binance lo registra como fill BUY con comisión 0)."""
+    gross = cost = fee = 0.0
+    last, ids = None, []
+    for t in sorted((t for t in trades if t.get("side") == "buy"), key=lambda t: t["timestamp"]):
+        if gross >= qty * 0.999:
+            break
+        amt = min(float(t["amount"]), qty - gross)
+        px = float(t["price"])
+        gross += amt
+        cost += amt * px
+        f = t.get("fee") or {}
+        if (f.get("currency") or "USDT") in ("USDT", "USDC") and f.get("cost"):
+            fee += float(f["cost"]) * amt / float(t["amount"])
+        last = t["timestamp"] / 1000
+        ids.append(str(t.get("id")))
+    return gross, cost, fee, last, ids
+
+
+def settle_fills(app, pos_id, spot_txs=()):
+    """Posición SIN SL llenado cuyas piernas se cerraron fuera del flujo normal (BULLA #67,
+    2026-12-05: short cerrado por ADL y spot vendido a mano). Rehace desde `auto_open`:
+    perp = recompras BUY reales desde la entrada (userTrades, incluye el ADL); spot = swaps de
+    los parciales + `spot_txs` extra, medidos por los Transfer de cada recibo."""
+    from core.db_models import UserPosition, UserWallet
+    from core.db_persistence import DBPersistence
+    from exchanges import onchain_bsc as ob
+    from exchanges import trade_executor as te
+    from exchanges.binance_account import BinanceAccount
+    from execution.jobs import position_token
+
+    with app.app_context():
+        row = UserPosition.query.get(pos_id)
+        if not row or row.status != "active":
+            sys.exit(f"posición {pos_id} no existe o no está activa")
+        dbp = DBPersistence()
+        pos = dbp._pos_to_dict(row)
+        uid = row.user_id
+        creds = dbp.load_user_exchange_keys(uid, row.exchange)
+        wallet = UserWallet.query.filter_by(user_id=uid, chain="bsc").first()
+        address = wallet.address if wallet else None
+        token = position_token(pos) if pos.get("spot_venue") == "bsc" else None
+    if not creds or str(creds.get("api_key", "")).startswith("gAAAA"):
+        sys.exit("No se pudieron descifrar las API keys (¿FERNET_KEY? usa --railway)")
+    if not token or not address:
+        sys.exit("--fills solo soporta spot on-chain BSC")
+    sym = pos["symbol"]
+    perp_sym = te.to_ccxt_symbol(sym, "swap")
+    perp = te._build_client(pos["exchange"], creds, default_type="swap")
+    perp.load_time_difference()
+    te._ensure_markets(perp)
+    short = te._open_perp_size(perp, perp_sym, "short")
+    if short is None or short > 0:
+        sys.exit(f"El short sigue abierto o no se pudo leer (short={short}): no está liquidada")
+
+    spot_qty, perp_qty = _open_qtys(pos)
+    entry_ms = int(pos.get("entry_time") or 0)
+    trades, t, now = [], entry_ms, int(time.time() * 1000)
+    while t < now:
+        e = min(t + 7 * 86400_000 - 1, now)
+        trades += perp.fetch_my_trades(perp_sym, since=t, params={"endTime": e})
+        t = e + 1
+    pg, pc, pfee, perp_ts, perp_ids = _perp_buys(trades, perp_qty)
+    if pg < perp_qty * 0.99:
+        sys.exit(f"Recompras del short incompletas: {pg:g}/{perp_qty:g}")
+
+    sold, usdt, spot_fee, txs = _partial_swaps(pos, token, address)
+    for h in spot_txs:
+        rc = ob.wait_receipt(h)
+        if int(rc.get("status", "0x0"), 16) != 1:
+            sys.exit(f"tx {h} revertida")
+        d = ob.transfer_deltas(rc, address, (token["address"], ob.USDT))
+        sold += ob.from_wei(-min(0, d.get(token["address"].lower(), 0)), int(token["decimals"]))
+        usdt += ob.from_wei(max(0, d.get(ob.USDT.lower(), 0)), ob.USDT_DECIMALS)
+        txs.append(h)
+    left = ob.from_wei(ob.erc20_balance(token["address"], address), int(token["decimals"]))
+    if sold < spot_qty * 0.99 or (left > spot_qty * 0.01 and left * (usdt / max(sold, 1e-12)) >= 1.0):
+        sys.exit(f"Spot sin vender: medido {sold:g}/{spot_qty:g}, en la wallet {left:g} "
+                 f"(¿falta --spot-tx?)")
+
+    income = BinanceAccount(creds).funding_income(sym, entry_ms)
+    income = [r for r in income if r["ts"] <= perp_ts * 1000 + 60_000]
+    funding = round(sum(r["amount"] for r in income), 8)
+    spot_entry = float(pos.get("spot_entry_price") or 0)
+    perp_entry = float(pos.get("entry_price") or 0)
+    spot_leg = usdt - spot_entry * sold
+    perp_leg = perp_entry * pg - pc
+    spot_px, perp_px = usdt / sold, pc / pg
+    pf = {"gross": pg, "cost": pc, "fee_usd": pfee}
+    res = {
+        "price_pnl": round(spot_leg + perp_leg, 6),
+        "exit_fees_usd": round(pfee + spot_fee, 6),
+        "protection_filled": {"perp_filled": 0.0, "perp_cost": 0.0, "spot_filled": 0.0, "spot_cost": 0.0},
+        "order_ids": perp_ids + txs,
+        "spot_exit_price": spot_px, "perp_exit_price": perp_px,
+        "exec": {"spot_exit_price": spot_px, "perp_exit_price": perp_px,
+                 "exit_basis_pct": round((spot_px / perp_px - 1) * 100, 4),
+                 "spot_leg_pnl": round(spot_leg, 6), "perp_leg_pnl": round(perp_leg, 6),
+                 "sl_trigger": None, "sl_fill_ts": None, "perp_last_fill_ts": perp_ts,
+                 "spot_fills": len(txs), "spot_dust_left": left, "swap_sold": sold, "swap_usdt": usdt,
+                 "swap_txs": txs, "perp_trades": perp_ids,
+                 "settled_by": "scripts/settle_position.py --fills"},
+    }
+    info = {"uid": uid, "funding_exchange": funding, "funding_db": float(pos.get("earned_real") or 0),
+            "n_funding": len(income), "sl_ts": perp_ts, "spot_ts": None, "pf": pf, "sold": sold,
+            "usdt": usdt, "spot_leg": spot_leg, "perp_leg": perp_leg, "left": left,
+            "lo_sold": 0.0, "lo_usdt": 0.0, "swap_sold": sold, "swap_usdt": usdt}
+    return pos, res, info
+
+
 def _hist_row(app, hist_id):
     from core.db_models import UserHistory
     with app.app_context():
@@ -261,6 +372,11 @@ def main():
                     help="la posición ya tiene cierres parciales registrados (BULLA #61): rehace las "
                          "piernas desde la apertura (límite Kyber + swaps medidos por recibo) y "
                          "reemplaza el PnL de precio y las fees de salida ya registrados")
+    ap.add_argument("--fills", action="store_true",
+                    help="sin SL llenado: short cerrado por ADL/fuera de basyo y spot vendido aparte "
+                         "(BULLA #67). Rehace las piernas con las recompras reales y los recibos")
+    ap.add_argument("--spot-tx", action="append", default=[],
+                    help="con --fills: tx BSC extra que vendió el spot (p. ej. venta manual); repetible")
     args = ap.parse_args()
     _load_env()
     if args.railway:
@@ -271,7 +387,13 @@ def main():
     hist = _hist_row(app, args.hist) if args.hist else None
     if hist:
         args.pos = hist["position_id"]
-    pos, res, info = settle(app, args.pos, with_partials=args.with_partials, allow_closed=bool(hist))
+    if args.fills and hist:
+        ap.error("--fills solo con --pos (posición activa)")
+    if args.fills:
+        pos, res, info = settle_fills(app, args.pos, args.spot_tx)
+        args.with_partials = True      # reemplaza lo registrado por los parciales
+    else:
+        pos, res, info = settle(app, args.pos, with_partials=args.with_partials, allow_closed=bool(hist))
 
     entry_fees = float(pos.get("entry_fees_real") if pos.get("entry_fees_real") is not None
                        else pos.get("entry_fees") or 0)
@@ -282,7 +404,8 @@ def main():
     hours = (end - float(pos.get("entry_time") or 0) / 1000) / 3600
     pf = info["pf"]
     print(f"Posición #{args.pos} {pos['symbol']} (user {info['uid']}), {hours:.1f} h")
-    print(f"  SL llenado {_ts(info['sl_ts']) if info['sl_ts'] else '?'}: {pf['gross']:g} @ "
+    print(f"  {'Recompra del short (ADL/externa)' if args.fills else 'SL llenado'} "
+          f"{_ts(info['sl_ts']) if info['sl_ts'] else '?'}: {pf['gross']:g} @ "
           f"{res['perp_exit_price']:.6g} (trigger {res['exec']['sl_trigger']}), comisión {pf['fee_usd']:.4f}")
     print(f"  Venta spot {_ts(info['spot_ts']) if info['spot_ts'] else '?'}: {info['sold']:g} → "
           f"{info['usdt']:.4f} USDT @ {res['spot_exit_price']:.6g} ({res['exec']['spot_fills']} llenados), "
@@ -328,12 +451,16 @@ def main():
         h = (UserHistory.query.filter_by(user_id=info["uid"], symbol=pos["symbol"])
              .order_by(UserHistory.id.desc()).first())
         p = UserPosition.query.get(args.pos)
-        h.reason = p.close_reason = "protection_sl"
+        h.reason = p.close_reason = "external" if args.fills else "protection_sl"
         h.hours = round(hours, 4)
         if info["sl_ts"]:
             h.closed_at = p.closed_at = datetime.fromtimestamp(info["sl_ts"], timezone.utc)
-        h.notes = (h.notes or "") + (f"Liquidada con scripts/settle_position.py: SL y venta límite del seguro "
-                                     f"ya ejecutados en el exchange @ {datetime.now().isoformat()}\n")
+        h.notes = (h.notes or "") + (
+            f"Liquidada con scripts/settle_position.py --fills: short recomprado fuera de basyo (ADL) y "
+            f"spot vendido aparte ({', '.join(args.spot_tx) or 'parciales'}) @ {datetime.now().isoformat()}\n"
+            if args.fills else
+            f"Liquidada con scripts/settle_position.py: SL y venta límite del seguro "
+            f"ya ejecutados en el exchange @ {datetime.now().isoformat()}\n")
         if old:
             h.notes += (f"--with-partials: reemplaza realized_price_pnl {old[0]} y exit_fees_real {old[1]} "
                         f"registrados por el cierre parcial (fills tardíos de la límite Kyber)\n")
