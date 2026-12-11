@@ -15,7 +15,9 @@ Cada PROTECTION_INTERVAL s, por posición activa con protection_json.status=acti
   - Seguro cancelado fuera de basyo → alerta (una vez) y se marca cancelado.
   - Short desaparecido con spot en manos (liquidación / cierre externo) → alerta
     CRITICAL (cada NAKED_REALERT s) y, solo con AUTO_UNWIND_ON_LIQ=1, cierre del
-    spot. Short cerca de liquidación (< LIQ_WARN_PCT) → alerta.
+    spot. Si desapareció con el precio BAJO su entrada (ADL en un desplome, BULLA
+    2026-12-05) el spot se vende siempre y ya (decisión del usuario 2026-12-11).
+    Short cerca de liquidación (< LIQ_WARN_PCT) → alerta.
 
 Se revisa cada posición aunque el usuario tenga OTRO job en curso (un TWAP de
 horas en otro símbolo no puede dejar sin vigilancia a esta); solo se salta la
@@ -248,14 +250,18 @@ class ProtectionWatcher:
             if now - self._alerted.get((pos["id"], "naked"), 0) < NAKED_REALERT:
                 return False
             self._alerted[(pos["id"], "naked")] = now
-            if _auto_unwind():
+            entry = float(pos.get("entry_price") or 0)
+            falling = bool(entry and h.get("price") and h["price"] < entry)   # ADL / desplome
+            if _auto_unwind() or falling:
                 r.cancel_armed_for_position(uid, pos["id"], "Short desaparecido: cierre urgente en curso")
                 with self.app.app_context():
                     jid = r.submit(uid, "close", {"position_id": int(pos["id"]), "symbol": sym,
                                                   "twap": {"slices": 1, "duration_s": 0}, "token": token or {},
-                                                  "trigger": "naked_spot"})
-                r._alert(uid, sym, f"El short de {sym} ya no existe (¿liquidado?) y el spot quedó "
-                                   f"descubierto: vendiendo el spot (job #{jid}).", typ="NAKED_SPOT")
+                                                  "trigger": "adl" if falling else "naked_spot"})
+                why = (f"se cerró con el precio cayendo ({h['price']:g} < entrada {entry:g}: ¿ADL?)"
+                       if falling else "ya no existe (¿liquidado?)")
+                r._alert(uid, sym, f"El short de {sym} {why} y el spot quedó descubierto: vendiendo "
+                                   f"el spot ya (job #{jid}).", typ="NAKED_SPOT")
                 return True
             r._alert(uid, sym, f"El short de {sym} ya no existe (¿liquidado o cerrado fuera de basyo?) "
                                f"y tienes {float(pos['spot_qty']):g} en spot SIN cobertura. Cierra el spot "

@@ -52,7 +52,9 @@ MAX_PRICE_IMPACT_EXIT = 0.05      # vender spot desnudo (short ya cerrado): peor
 # Spot desnudo (el SL ya recompró el short): siempre 4 tramos cada 10 min con slippage corto
 # (AIN #51: un solo swap salió 1.46 % bajo el mid, con sándwich). exec_study_20261110: +0.05 a
 # +0.07 pp sobre 4 tramos seguidos a 1x y 2x, también en estrés y con ρ = 1; un tramo
-# revertido reintenta con NAKED_RETRY_SLIPPAGE.
+# revertido reintenta con NAKED_RETRY_SLIPPAGE y recotiza (SWAP_RETRIES).
+# Short cerrado por ADL / en caída (mark < entrada, BULLA 2026-12-05): la pausa no aplica —
+# el precio sigue cayendo (0.0277 → 0.0071 en 10 min) → tramos seguidos (naked_exit(fast=True)).
 EXIT_SLICES = 4
 EXIT_SLICE_GAP = 10 * 60
 EXIT_SLIPPAGE = 0.003
@@ -383,15 +385,18 @@ class BscSpotLeg:
         self.order_ids = []   # tx hashes
         self.fee_usd = 0.0
         self.naked = False
+        self.exit_gap = EXIT_SLICE_GAP
         self.exit_log = []    # tramos de la venta del spot desnudo (auditoría)
         self.swaps = []       # cada swap: cotizado, mínimo, impacto y canal (auditoría)
         self._last_impact = None
         self._perp_ref = None  # perp bid/ask justo antes del swap: basis por tramo (auditoría)
 
-    def naked_exit(self):
+    def naked_exit(self, fast: bool = False):
         """El SL (o una liquidación) ya cerró el short: vender pesa más que el precio
-        (impacto hasta MAX_PRICE_IMPACT_EXIT), pero troceado y con slippage corto."""
+        (impacto hasta MAX_PRICE_IMPACT_EXIT), pero troceado y con slippage corto.
+        fast: el short se cerró con el precio CAYENDO (ADL, BULLA 2026-12-05) → sin pausas."""
         self.naked = True
+        self.exit_gap = 0 if fast else EXIT_SLICE_GAP
         self.max_impact = MAX_PRICE_IMPACT_EXIT
         self.max_slippage = EXIT_SLIPPAGE
 
@@ -567,7 +572,8 @@ class BscSpotLeg:
             if i:
                 if self.ctx.cancelled():
                     break
-                time.sleep(EXIT_SLICE_GAP)
+                if self.exit_gap:
+                    time.sleep(self.exit_gap)
             part = amt - sold if i == n - 1 else amt / n
             # Otra salida (la venta límite Kyber llenando tras cancelarla, BULLA #61) pudo
             # vaciar la wallet: sin saldo vendible no hay nada más que hacer, no es error.
@@ -584,16 +590,11 @@ class BscSpotLeg:
                 break
             part = min(part, left)
             try:
-                spent, got, txh = self._swap(tok, dec, USDT, USDT_DECIMALS, part)
+                spent, got, txh = self._naked_swap(tok, dec, part, i, n)
             except RuntimeError as e:
                 if "saldo insuficiente" in str(e):
                     break        # se vació entre la lectura y el swap (misma causa)
-                if "revertido" not in str(e) or self.max_slippage >= NAKED_RETRY_SLIPPAGE:
-                    raise
-                log.warning(f"tramo {i + 1}/{n} {self.token['symbol']} revertido con slippage "
-                            f"{self.max_slippage:.1%}; reintento con {NAKED_RETRY_SLIPPAGE:.1%}")
-                self.max_slippage = NAKED_RETRY_SLIPPAGE
-                spent, got, txh = self._swap(tok, dec, USDT, USDT_DECIMALS, part)
+                raise
             self.exit_log.append({"slice": i + 1, "of": n, "qty": spent, "usdt": got,
                                   "px": got / spent if spent else None, "tx": txh,
                                   "impact_quoted": self._last_impact, "slippage": self.max_slippage})
@@ -601,6 +602,22 @@ class BscSpotLeg:
                           "fee_usd": 0.0, "fee_base": 0.0}, spent)
             sold += spent
         return sold
+
+    def _naked_swap(self, tok, dec, part, i, n):
+        """Un tramo del spot desnudo. Revertido (también en la simulación: "simulación
+        revertida", BULLA #68 quedó con 2,432 sin vender) → sube a NAKED_RETRY_SLIPPAGE y
+        recotiza hasta SWAP_RETRIES veces."""
+        for attempt in range(SWAP_RETRIES + 1):
+            try:
+                return self._swap(tok, dec, USDT, USDT_DECIMALS, part)
+            except SwapReverted as e:
+                if attempt == SWAP_RETRIES or self.ctx.cancelled():
+                    raise
+                log.warning(f"tramo {i + 1}/{n} {self.token['symbol']} revertido con slippage "
+                            f"{self.max_slippage:.1%} ({e}); recotizo con "
+                            f"{max(self.max_slippage, NAKED_RETRY_SLIPPAGE):.1%}")
+                self.max_slippage = max(self.max_slippage, NAKED_RETRY_SLIPPAGE)
+                time.sleep(SWAP_RETRY_WAIT)
 
     def _size_impact(self, base_amt: float, side: str, ref_px: float = 0.0):
         """Impacto (fracción) de operar base_amt completo vs mid. None si no se pudo medir."""

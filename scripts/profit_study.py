@@ -62,6 +62,8 @@ class Var:
     min_days: float = 0.0     # hold mínimo antes de mirar la regla
     tp: float = None          # toma de ganancia: basis ejecutable de venta ≥ tp (%)
     rebal: float = None       # rebalanceo spot→margen al recorrer esta fracción del camino al SL
+    reb_max_basis: float = None  # guarda: no rebalancear con basis perp/spot > X % ...
+    reb_force: float = 0.85      # ... salvo que el mark recorra esta fracción del camino al SL
     slice_usd: float = None   # tramos de tamaño fijo (USD) en vez de por impacto
     cap_days: float = 30      # hold máximo
     tp_floor: float = None    # salida: basis de venta ≥ tp_floor con el funding en el piso (analysis/signals)
@@ -231,7 +233,12 @@ def lifecycle(S, t, usd, v, hold):
             liq = PEc * (1 + 1 / lev) / (1 + E.MMR)
             sl = PEc + pol.F * (liq - PEc)
             lvl = PEc + v.rebal * (sl - PEc)
-            tr = E._first(trig[k:k1] >= lvl)
+            hit = trig[k:k1] >= lvl
+            if v.reb_max_basis is not None:                # BULLA 2026-12-04: vendió con basis +8.6/+15.9 %
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    bas = (S.pc[k:k1] / S.scf[k:k1] - 1) * 100
+                hit &= (bas <= v.reb_max_basis) | (trig[k:k1] >= PEc + v.reb_force * (sl - PEc))
+            tr = E._first(hit)
             ts_ = E._first(trig[k:k1] >= sl)
             if tr >= 0 and (ts_ < 0 or tr < ts_):
                 r = k + tr
@@ -435,6 +442,53 @@ def variants2():
         Var("Combo 2x: R2 60 % + 3 pagos + θx 0/48 h + 100 USD/5 min", pol_c, lev=2, rebal=0.6, slice_usd=100, **combo),
         Var("Combo 3x: R2 60 % + 3 pagos + θx 0/48 h + 100 USD/5 min", pol_c, lev=3, rebal=0.6, slice_usd=100, **combo),
     ]
+
+
+def variants_guard():
+    """Guarda de basis del rebalanceo (pre-registrado 2026-12-11, reports/bulla_adl_20261211.md):
+    pasa si, a 1x y a 2x, Δ media con IC 95 % > 0, Δp5 ≥ −0.25 pp y ≥ 80 % de trimestres frente a
+    R2 60 % sin guarda (la configuración de prod) del mismo leverage."""
+    out = []
+    for lev in (1, 2):
+        out.append(Var(f"R2 {lev}x rebalanceo 60 % (prod)", lev=lev, rebal=0.6))
+        for x in (1.0, 2.0, 4.0):
+            out.append(Var(f"R2 {lev}x 60 % + guarda basis ≤ {x:g} % (forzar ≥ 85 %)", lev=lev, rebal=0.6,
+                           reb_max_basis=x))
+    return out
+
+
+def guard_study(workers, reuse):
+    vs = variants_guard()
+    pkl = ROOT / "cache" / "profit_study_guard.pkl"
+    if reuse and pkl.exists():
+        df = pd.read_pickle(pkl)
+    else:
+        df = run(vs, (REF_USD,), workers)
+        df.to_pickle(pkl)
+    today = datetime.now(timezone.utc).strftime("%Y%m%d")
+    L = [f"# Guarda de basis del rebalanceo spot→margen — {today}", "",
+         f"Motivo: BULLA #67/#68 rebalancearon con basis perp/spot +8.6 % y +15.9 % en una mecha (−20 y −59 USD). "
+         f"Candidatos `p_prod` > 0 en {df.sym.nunique()} tokens solo-Alpha, velas 1m, nocional {REF_USD:,.0f} USD. "
+         "Base de cada fila = R2 60 % sin guarda del mismo leverage. Criterio fijado antes de correr: Δ media con "
+         "IC 95 % por bloques símbolo × semana > 0, Δp5 ≥ −0.25 pp, mejor en ≥ 80 % de los trimestres.", "",
+         "| política | n | media | p5 | eventos SL % | rebal. | Δ media [IC 95 %] | Δp5 | trim. | pasa |",
+         "|---|---|---|---|---|---|---|---|---|---|"]
+    base_vi = 0
+    for vi, v in enumerate(vs):
+        if v.reb_max_basis is None:
+            base_vi = vi
+        g = df[(df.vi == vi) & (df.usd == REF_USD)]
+        if g.empty:
+            continue
+        st = trade_stats(g)
+        gt = gate(paired(df, vi, REF_USD, base_vi)) if vi != base_vi else None
+        gtxt = (f"{gt['d']:+.3f} [{gt['lo']:+.3f}, {gt['hi']:+.3f}] | {gt['dp5']:+.2f} | {gt['wins']}/{gt['total']} | "
+                f"{'sí' if gt['ok'] else 'no'}") if gt else "— | — | — | base"
+        L.append(f"| {v.name} | {st['n']} | {st['mean']:+.3f} | {st['p5']:+.2f} | {st['ev']:.1f} | {st['reb']:.2f} | {gtxt} |")
+    path = ROOT / "reports" / f"rebalance_basis_guard_{today}.md"
+    path.write_text("\n".join(L) + "\n", encoding="utf-8")
+    print("\n".join(L))
+    print("Reporte:", path)
 
 
 def stage2(workers):
@@ -722,8 +776,12 @@ def main():
     ap.add_argument("--reuse", action="store_true", help="usar cache/profit_study.pkl")
     ap.add_argument("--stage2", action="store_true", help="combinaciones × leverage × capital por usuario")
     ap.add_argument("--signals", action="store_true", help="reglas del piloto LLM → signal_rules_study")
+    ap.add_argument("--guard", action="store_true", help="guarda de basis del rebalanceo → rebalance_basis_guard")
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
+    if a.guard:
+        guard_study(a.workers, a.reuse)
+        return
     if a.signals:
         signals_study(a.workers, a.reuse)
         return

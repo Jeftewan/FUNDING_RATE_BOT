@@ -221,6 +221,17 @@ def _top_of_book(client, ccxt_symbol: str, fallback: float = 0.0):
     return fb, fb, fb
 
 
+def _falling_naked(perp_cli, perp_sym, position) -> bool:
+    """Short ya cerrado con el perp BAJO su precio de entrada: el short ganaba, así que no lo
+    cerró el SL ni una liquidación (ambos son al alza) sino un ADL o un cierre externo en un
+    desplome (BULLA 2026-12-05). Sin precio legible → False (camino normal)."""
+    entry = float(position.get("entry_price") or 0)
+    if entry <= 0:
+        return False
+    _, _, mid = _top_of_book(perp_cli, perp_sym, 0.0)
+    return bool(mid) and mid < entry
+
+
 def _ref_mids(spot_cli, spot_sym, perp_cli, perp_sym, leg=None, fallback: float = 0.0) -> dict:
     """Mids de referencia al INICIAR la ejecución (para medir slippage).
 
@@ -1259,6 +1270,10 @@ def short_health(creds_by_exchange: dict, position: dict) -> dict:
         if out["mark"] and out["liq"]:
             out["liq_distance_pct"] = round((out["liq"] - out["mark"]) / out["mark"] * 100, 2)
         break
+    if not out["short"]:
+        # Sin short no hay mark de la posición: el mid del libro dice si se fue al alza (SL /
+        # liquidación) o en caída (ADL), ver _falling_naked.
+        out["price"] = _top_of_book(perp_cli, perp_sym, 0.0)[2] or None
     return out
 
 
@@ -1916,8 +1931,10 @@ def _close_spot_perp(creds_by_exchange, position, dry_run, ctx, twap, spot_leg_f
     perp_to_close = min(perp_qty, actual_short) if actual_short else 0.0
     if onchain and not actual_short:
         # Spot desnudo (SL o liquidación ya cerraron el short): vender pesa más que el
-        # precio, en tramos y con slippage corto (AIN #51).
-        leg.naked_exit()
+        # precio, en tramos y con slippage corto (AIN #51). Si el short se fue con el precio
+        # BAJO su entrada (ganaba: ADL o cierre externo en un desplome, BULLA 2026-12-05), el
+        # precio sigue cayendo → tramos seguidos, sin la pausa pensada para el SL en un pump.
+        leg.naked_exit(fast=_falling_naked(perp_cli, perp_sym, position))
         twap = {}        # naked_exit trocea por su cuenta, sin pausas de 15 min
     if onchain:
         spot_held = leg.held_base()
