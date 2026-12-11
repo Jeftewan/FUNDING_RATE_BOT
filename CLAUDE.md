@@ -15,8 +15,12 @@ vendió a mano el 12-09 (48.75 USDT) y la DB quedó `active`. Neto real ≈ −2
 - Fixes: reintento del tramo desnudo por `SwapReverted` (`_naked_swap`); short ido con el precio bajo la entrada →
   venta sin pausas (`_falling_naked`, `naked_exit(fast=True)`) y el vigilante la lanza **siempre** (`trigger: "adl"`,
   sin `AUTO_UNWIND_ON_LIQ`; decisión del usuario). `settle_position.py --fills [--spot-tx H]` liquida sin SL llenado.
-- Guarda de basis del rebalanceo: estudio en `profit_study.py --guard` (criterio pre-registrado); se adopta solo si
-  pasa. Hipótesis abiertas: funding extremo Alpha como señal de colapso; monitorear `adlQuantile`.
+- Guarda de basis del rebalanceo **no pasa** (`profit_study.py --guard` → `reports/rebalance_basis_guard_20261211.md`,
+  criterio pre-registrado, base R2 60 % de prod): 1x Δ +0.01 pp (IC [−0.005, +0.033] o 3/5 trimestres), 2x
+  −0.02/−0.03 pp. El rebalanceo queda igual; no repetir con umbrales 1–4 %. Hipótesis abiertas: funding extremo Alpha como señal de colapso; monitorear `adlQuantile`.
+- **Modelo: no re-entrenar** (`reports/ml_health_20261211.md`): IC 0.80 vs 0.68 heurístico, uplift +0.12
+  [+0.11, +0.13] OOS purgado, sin degradación semanal; alerta: PSI de `volume` 0.32. `live_performance_20261211.md`:
+  predicho 44.0 % vs funding 35.8 % (ponderado), brecha de ejecución (precio) 31 pp. Próximo chequeo ~2026-12-26.
 
 ## Consenso calibrado contra el éxito real (2026-11-26, rama `feat/consensus-calibrated`)
 
