@@ -148,9 +148,15 @@ def main():
     # meses de funding bajo (quintil inferior de la mediana del mercado)
     allfr = pd.read_csv(OUT_CSV, usecols=["rate", "funding_ts"])
     allfr["m"] = pd.to_datetime(allfr.funding_ts, unit="ms").dt.to_period("M")
-    med = allfr.groupby("m").rate.median()
-    low = set(med[med <= med.quantile(0.2)].index)
     mon10, _ = portfolio(t, 10_000)
+    med = allfr.groupby("m").rate.mean().reindex(mon10.index)   # la mediana empata en 0.01 %
+    low = set(med[med <= med.quantile(0.2)].index)
+    sens = []
+    for k in (1, 2, 3):                     # tasa de préstamo actual × k (la histórica no está disponible)
+        tk = t.assign(net=t.net - (k - 1) * t.interest)
+        mk, _ = portfolio(tk, 10_000)
+        sens.append({"interés ×": k, "neto op %": tk.net.mean(), "%/mes": mk.mean(), "p10 mes": mk.quantile(0.1),
+                     "meses +": f"{int((mk > 0).sum())}/{len(mk)}"})
     bear = float(mon10[[m in low for m in mon10.index]].mean()) if low else np.nan
     ok = bool(lo > 0 and (full_q["mean"] > 0).sum() >= 3 and res[1]["%/mes"] > 0)
     today = datetime.now(timezone.utc).strftime("%Y%m%d")
@@ -163,7 +169,10 @@ def main():
          f"IC 95 % (bloques símbolo×semana) de la media neta: [{lo:.3f}, {hi:.3f}]", "",
          "## Por trimestre", md(qs.round(3)), "",
          "## Cartera (5 cupos)", md(pd.DataFrame(res).round(3)), "",
-         f"Meses de funding bajo (quintil inferior, {len(low)} meses): {bear:.3f} %/mes a 10k.", "",
+         f"Meses de funding bajo (quintil inferior de los meses de la cartera, {len(low)} meses): {bear:.3f} %/mes a 10k.", "",
+         "## Sensibilidad al costo del préstamo (no es gate; la tasa usada es la vigente)", md(pd.DataFrame(sens).round(3)), "",
+         "Limitaciones: disponibilidad de préstamo no verificada (en funding negativo muchos quieren el short spot); "
+         "sin slippage adicional sobre las fees; basis con cierres 1h.", "",
          f"**Veredicto: {'pasa' if ok else 'no pasa'}.**"]
     out.write_text("\n".join(L) + "\n", encoding="utf-8")
     print(f"→ {out}")
