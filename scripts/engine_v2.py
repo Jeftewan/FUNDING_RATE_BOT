@@ -146,7 +146,7 @@ def calibrate():
         hold = int((t1 - t0) // 60_000)
         usd = float(r.exposure or r.capital_used / 2)
         lev = float(r.leverage or 1)
-        real = float(r.net_earned + (0 if pd.isna(r.price_pnl) else 0)) / usd * 100
+        real = float(r.net_earned) / usd * 100          # net_earned ya incluye el PnL de precio
         row = {"hist": r.id, "sym": r.symbol, "lev": lev, "días": round(hold / 1440, 1), "real_%": round(real, 2)}
         for dd in D_SET:
             for reb in (None, 0.6):
@@ -158,6 +158,57 @@ def calibrate():
     return pd.DataFrame(rows)
 
 
+def report():
+    from datetime import datetime, timezone
+    import profit_study as PS
+    from extremes_study import md
+    from tail_filter_study import traj
+    e = pd.read_pickle(OUT)
+    old = pd.read_pickle(ROOT / "cache" / "profit_study_signals.pkl")
+    old = old[(old.vi == 0) & (old.usd == 1000) & (old.frac > 0)]
+    v1 = e[(e.vi == 0) & (e.usd == 1000) & (e.frac > 0) & e.sym.isin(old.sym.unique())]
+    v1 = v1[v1.t_ms <= old.t_ms.max()]
+    chk = pd.DataFrame([{"motor": "v1 (profit_study_signals)", "n": len(old), "media %": old.net.mean()},
+                        {"motor": "v2 D=None, mismos tokens y fechas", "n": len(v1), "media %": v1.net.mean()}])
+    rows = []
+    fr = pd.read_csv(E.OUT_CSV, usecols=["rate", "interval_hours", "funding_ts"])
+    fr["m"] = pd.to_datetime(fr.funding_ts, unit="ms").dt.to_period("M").astype(str)
+    med = fr.assign(d=fr.rate * 24 / fr.interval_hours * 100).groupby("m").d.median()
+    reg = []
+    for vi, d in enumerate(D_SET):
+        for cap, usd in ((5_000, 500.0), (10_000, 1000.0)):
+            g = e[(e.vi == vi) & (e.usd == usd)]
+            f = g[g.frac > 0]
+            r = traj(g, cap, PS.SLOTS)
+            rows.append({"D": "—" if d is None else d, "capital": cap, "ops": len(f), "tokens": f.sym.nunique(),
+                         "media op %": f.net.mean(), "p5 %": np.percentile(f.net, 5), "p1 %": np.percentile(f.net, 1),
+                         "cola ≤ −4 % (%)": (f.net <= -4).mean() * 100, "ADL %": (f.case == 5).mean() * 100,
+                         "%/mes": r["mean"], "p10 mes": r["p10"], "DD %": r["dd"], "util %": r["util"]})
+            if cap == 10_000:
+                p = PS.portfolio(g, cap, PS.SLOTS, 1.0)
+                q = pd.qcut(med.reindex(p["monthly"].index), 5, labels=False, duplicates="drop")
+                for k, grp in p["monthly"].groupby(q):
+                    reg.append({"D": "—" if d is None else d, "quintil funding mercado": int(k) + 1,
+                                "meses": len(grp), "%/mes": grp.mean()})
+    base = pd.DataFrame(rows)
+    regt = pd.DataFrame(reg)
+    cal = pd.read_pickle(ROOT / "cache" / "engine_v2_calib.pkl") if (ROOT / "cache" / "engine_v2_calib.pkl").exists() else None
+    today = datetime.now(timezone.utc).strftime("%Y%m%d")
+    out = ROOT / "reports" / f"engine_v2_{today}.md"
+    L = [f"# Motor v2: universo sin supervivencia + ADL — {today}", "",
+         "Pre-registro: `reports/prereg_profit_v2_20261213.md` §A. Política de prod; 2025-10 → 2026-11.", "",
+         "## 1. Chequeo: D = None reproduce el motor v1 (24 tokens, mismas fechas, 1,000 USD)", md(chk.round(3)), "",
+         "## 2. Calibración contra trades reales (neto % del nocional; `_R` = rebalanceo 60 %; caso 5 = ADL)",
+         md(cal.round(2)) if cal is not None else "(sin correr)", "",
+         "## 3. Base por D", md(base.round(2)), "",
+         "## 4. D1 · %/mes (10k) por quintil de la mediana mensual del funding del mercado", md(regt.round(2))]
+    out.write_text("\n".join(L) + "\n", encoding="utf-8")
+    print(f"→ {out}")
+    print(chk.round(3).to_string(index=False))
+    print(base.round(2).to_string(index=False))
+    print(regt.round(2).to_string(index=False))
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
@@ -165,6 +216,7 @@ def main():
     ap.add_argument("--fetch-dec", default=None)
     ap.add_argument("--run", action="store_true")
     ap.add_argument("--calibrate", action="store_true")
+    ap.add_argument("--report", action="store_true")
     ap.add_argument("--workers", type=int, default=6)
     a = ap.parse_args()
     if a.fetch:
@@ -177,6 +229,8 @@ def main():
         print(c.to_string(index=False))
     if a.run:
         run(a.workers)
+    if a.report:
+        report()
 
 
 if __name__ == "__main__":
