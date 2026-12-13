@@ -173,7 +173,7 @@ def report():
     rows = []
     fr = pd.read_csv(E.OUT_CSV, usecols=["rate", "interval_hours", "funding_ts"])
     fr["m"] = pd.to_datetime(fr.funding_ts, unit="ms").dt.to_period("M").astype(str)
-    med = fr.assign(d=fr.rate * 24 / fr.interval_hours * 100).groupby("m").d.median()
+    med = fr.assign(d=fr.rate * 24 / fr.interval_hours * 100).groupby("m").d.mean()   # la mediana empata en 0.03
     reg = []
     for vi, d in enumerate(D_SET):
         for cap, usd in ((5_000, 500.0), (10_000, 1000.0)):
@@ -186,9 +186,9 @@ def report():
                          "%/mes": r["mean"], "p10 mes": r["p10"], "DD %": r["dd"], "util %": r["util"]})
             if cap == 10_000:
                 p = PS.portfolio(g, cap, PS.SLOTS, 1.0)
-                q = pd.qcut(med.reindex(p["monthly"].index), 5, labels=False, duplicates="drop")
+                q = pd.qcut(med.reindex(p["monthly"].index), 3, labels=False, duplicates="drop")
                 for k, grp in p["monthly"].groupby(q):
-                    reg.append({"D": "—" if d is None else d, "quintil funding mercado": int(k) + 1,
+                    reg.append({"D": "—" if d is None else d, "tercil funding mercado": int(k) + 1,
                                 "meses": len(grp), "%/mes": grp.mean()})
     base = pd.DataFrame(rows)
     regt = pd.DataFrame(reg)
@@ -201,7 +201,7 @@ def report():
          "## 2. Calibración contra trades reales (neto % del nocional; `_R` = rebalanceo 60 %; caso 5 = ADL)",
          md(cal.round(2)) if cal is not None else "(sin correr)", "",
          "## 3. Base por D", md(base.round(2)), "",
-         "## 4. D1 · %/mes (10k) por quintil de la mediana mensual del funding del mercado", md(regt.round(2))]
+         "## 4. D1 · %/mes (10k) por tercil de la media mensual del funding del mercado", md(regt.round(2))]
     out.write_text("\n".join(L) + "\n", encoding="utf-8")
     print(f"→ {out}")
     print(chk.round(3).to_string(index=False))
