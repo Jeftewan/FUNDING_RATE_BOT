@@ -258,8 +258,8 @@ def lifecycle(S, t, usd, v, hold):
     if ev:
         val, j, case = ev
         fund += (S.G[j] - Gs) / PEc
-        code = {"A": 2, "B": 3, "AB": 4}[case]
-        n_out = pol.a_slices if case in ("A",) else 1
+        code = {"A": 2, "B": 3, "AB": 4, "D": 5}[case]
+        n_out = pol.a_slices if case in ("A", "D") else 1
         t_out = j
     else:
         val = sum(w * (S.sc[j] * (1 - c / 100) / SEc - S.pc[j] * (1 + PERP / 100) / PEc) for j, c, w in outs)
