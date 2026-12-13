@@ -95,17 +95,88 @@ def fetch_dec(symbols, month="2026-12"):
         print(sym, "alpha", len(a), flush=True)
 
 
+# ── Política de prod y variantes de ADL ────────────────────────────────
+D_SET = (None, 0.30, 0.40, 0.50)
+SIZES = (500.0, 1000.0)
+OUT = ROOT / "cache" / "engine_v2.pkl"
+DB = ROOT / "cache" / "ops_review" / "db.pkl"
+
+
+def prod_var(d=None, lev=1.0, rebal=None, wait=True):
+    import profit_study as PS
+    from dataclasses import replace
+    pol = replace(PS.BASE_POL, th_x=0.0, win_x=2880, adl_drop=d, wait=wait)
+    return PS.Var(f"prod D={d}", pol, lev=lev, k_neg=3, rebal=rebal)
+
+
+def run(workers):
+    import profit_study as PS
+    PS.MONTHS = [str(pd.Period(FIRST, "M") + k) for k in range(14)]   # 2025-10 → 2026-11
+    vs = [prod_var(d) for d in D_SET]
+    df = PS.run(vs, SIZES, workers)
+    df.to_pickle(OUT)
+    print(f"→ {OUT}: {len(df)} filas, {df.sym.nunique()} símbolos", flush=True)
+
+
+def calibrate():
+    """Replay de los trades auto reales (entrada y salida reales, sin espera) con cada D."""
+    import pickle
+    import profit_study as PS
+    db = pickle.load(open(DB, "rb"))
+    h = db["history"].copy()
+    h["closed_at"] = pd.to_datetime(h.closed_at)
+    h = h[(h.closed_at >= "2026-10-20") & (h.capital_used > 200) & h.position_id.notna()]
+    pos = db["positions"].set_index("id")
+    cost = E.cost_table()
+    fund = E.funding_table(set(h.symbol))
+    rows = []
+    for r in h.itertuples():
+        if r.position_id not in pos.index or r.symbol not in fund:
+            continue
+        t0 = int(pos.at[r.position_id, "entry_time"])
+        t0 = t0 if t0 > 1e11 else t0 * 1000
+        t1 = int(r.closed_at.tz_localize("UTC").value // 1_000_000) if r.closed_at.tzinfo is None else int(r.closed_at.value // 1_000_000)
+        months = [str(m) for m in pd.period_range(pd.to_datetime(t0, unit="ms"), pd.to_datetime(t1, unit="ms"), freq="M")]
+        d = E.load(r.symbol, months)
+        if d is None:
+            rows.append({"hist": r.id, "sym": r.symbol, "falta": "velas"})
+            continue
+        S = E.Sym(r.symbol, d, fund[r.symbol], cost(r.symbol))
+        t = int(np.searchsorted(S.ts, t0))
+        hold = int((t1 - t0) // 60_000)
+        usd = float(r.exposure or r.capital_used / 2)
+        lev = float(r.leverage or 1)
+        real = float(r.net_earned + (0 if pd.isna(r.price_pnl) else 0)) / usd * 100
+        row = {"hist": r.id, "sym": r.symbol, "lev": lev, "días": round(hold / 1440, 1), "real_%": round(real, 2)}
+        for dd in D_SET:
+            for reb in (None, 0.6):
+                res = PS.lifecycle(S, t, usd, prod_var(dd, lev, reb, wait=False), hold)
+                key = f"D{dd}{'_R' if reb else ''}"
+                row[key] = None if res is None else round(res["net"], 2)
+                row[key + "_c"] = None if res is None else res["case"]
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--fetch", action="store_true")
     ap.add_argument("--fetch-dec", default=None)
+    ap.add_argument("--run", action="store_true")
+    ap.add_argument("--calibrate", action="store_true")
     ap.add_argument("--workers", type=int, default=6)
     a = ap.parse_args()
     if a.fetch:
         fetch(a.workers)
     if a.fetch_dec:
         fetch_dec([s.strip().upper() for s in a.fetch_dec.split(",")])
+    if a.calibrate:
+        c = calibrate()
+        c.to_pickle(ROOT / "cache" / "engine_v2_calib.pkl")
+        print(c.to_string(index=False))
+    if a.run:
+        run(a.workers)
 
 
 if __name__ == "__main__":
