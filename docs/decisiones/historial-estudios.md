@@ -3,6 +3,40 @@
 Orden: más reciente primero. Cada sección conserva el texto original.
 
 
+## Rentabilidad v2 (2026-12-13, rama `feat/profit-v2-20261213`)
+
+Pre-registros: `reports/prereg_profit_v2_20261213.md` (motor, consenso, monto, Earn) y
+`reports/prereg_extremes_20261213.md` (extremos, carry inverso).
+
+- **Motor v2** (`scripts/engine_v2.py --fetch/--fetch-dec/--calibrate/--run/--report` → `reports/engine_v2_20261213.md`):
+  - universo: 117 tokens Alpha BSC con perp y candidatos p_prod > 0 (incluye deslistados); 93 con velas;
+    2025-10 → 2026-11;
+  - ADL en `_exec_engine.protect`: caída ≥ D desde el máximo de 4 h con el short en ganancia → short cerrado a ese
+    precio y spot vendido en 4 tramos sin pausa (caso 5);
+  - chequeo: D = None, mismos 24 tokens → 2.16 % por op vs 2.19 % del motor v1 (reproduce);
+  - base 10k: D — 1.66, D 0.3 2.14, D 0.4 1.86, D 0.5 1.99 %/mes; colas ≤ −4 % de 1.4 a 3.5 % de las ops; ADL de
+    2.4 a 15 %;
+  - calibración (9 trades reales): real −6.95 % medio, motor −2.17 (sin ADL) / −3.95 (D 0.4) / −1.11 (D 0.4 + rebalanceo).
+    BULLA hist 62 (#67) real −33.8 → motor −39.0 sin rebalanceo ✓; hist 63 (#68) real −28.5 → mejor −14.6 ✗.
+    **No pasa** el criterio (±30 %). El motor subestima la cola: los estudios sobre él son indicativos;
+  - D1 régimen: sin dependencia del funding medio del mercado (terciles 1.7/0.8/1.5 %/mes sin ADL). La brecha de
+    utilización es operativa (real 78 %, motor 95 %), no de mercado.
+- **Consenso y monto** (`scripts/consensus_sizing_study.py --d 0.4` → `reports/consensus_sizing_study_20261213.md`):
+  - v1 en el motor v2: tramo 8.5–10 media 2.43 % por op, p1 −15.3 %, ADL 8.3 %; ≤ 4: 1.45 %, p1 −9.4 %;
+  - v2 walk-forward (label neto del motor; |IC| ≥ 0.03, signo ≥ 75 %): votan p_prod+, relw−, daily+, rng24−, vol7−
+    (la vol pasa a votar en contra). Cartera 5k/10k +0.01/+0.04 pp, DD menor, p1 algo mejor; solo 2 trimestres de
+    test → no pasa el gate (≥ 3/4). Se mantiene v1;
+  - C1 óptimo por costo = B0 (el tope del cupo siempre manda); C2 presupuesto de cola −0.16 pp; C3 −0.16 pp. No pasan.
+- **Simple Earn USDT**: 4.17 % solo hasta 200 USDT, después 1.17 % APR → ≈ 0.03 pp/mes con 22 % ocioso. No pasa (≥ 0.10).
+- **Extremos** (`scripts/extremes_study.py` → `reports/extremes_study_20261213.md`): 4,121 días-símbolo, 522 perps.
+  - Día 1: mediana −0.2/−1.3/−1.7/−6.0 % a 1/3/7/14 d; MFE14 +20 %, MAE14 −20 %; P(+30 antes de −15) 19 %.
+  - L1/L2/L3 (long) test −0.9/−0.6/−0.8 % por evento; S1–S3 (short) ≈ 0, IC cruza 0. Ninguna pasa.
+- **Carry inverso** (`scripts/reverse_carry_study.py` → `reports/reverse_carry_study_20261213.md`): 6,523 ops, 340
+  símbolos con margin; cobra 1.46 %, interés 0.99 % (tasa pública VIP 0 **actual**), basis +0.17 %, neto 0.34 % por op,
+  IC [0.22, 0.47]; cartera 5 cupos +1.40 %/mes, 22/35 meses +, p10 −1.50; meses de funding bajo +1.68. **Pasa**, pero
+  con interés ×2 → −1.19 %/mes. Pendiente: tasas y disponibilidad de préstamo en vivo antes de un modo nuevo.
+
+
 ## Brecha backtest → real y palancas de cola (2026-12-13, rama `feat/profitability-20261213`)
 
 `scripts/gap_study.py` (cachés `cache/ops_review/db.pkl` y `cache/profit_study_signals.pkl`, sin red) →

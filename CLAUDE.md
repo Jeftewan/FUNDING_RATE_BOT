@@ -1,7 +1,7 @@
 # CLAUDE.md — Funding Rate Arbitrage Bot (basyo)
 
-Estado al **2026-12-13** (rama `feat/profitability-20261213`: diagnóstico de la brecha backtest → real y
-palancas de rentabilidad). El detalle de cada estudio y del sistema vive en `docs/` (mapa al final); este archivo
+Estado al **2026-12-13** (ramas `feat/profitability-20261213` y `feat/profit-v2-20261213`: brecha backtest → real,
+motor v2 con ADL, consenso, monto, mercado bajista y extremos). El detalle de cada estudio y del sistema vive en `docs/` (mapa al final); este archivo
 solo guarda lo que hace falta en cada sesión.
 
 ## Negocio en una línea
@@ -19,7 +19,22 @@ seguros SL/venta límite Kyber, rebalanceo spot→margen. Usuarios = inversores 
   Se probaron filtros de funding, vol7 y rng24, tamaño 0.5× y 8 cupos.
 - El motor premia el funding extremo: filtrarlo cuesta 0.3–0.5 pp/mes. **No modela ADL** y su universo (24 tokens)
   no incluye BULLA. Sin cambio de código.
-- Siguiente paso: ADL en `_exec_engine` + universo con los tokens nuevos (`exec_study --fetch`) y re-correr F1.
+
+## Rentabilidad v2 (2026-12-13, rama `feat/profit-v2-20261213`, pre-registros `prereg_profit_v2_*`, `prereg_extremes_*`)
+- **Motor v2** (`engine_v2.py`, 93 tokens Alpha con deslistados, ADL opcional `Pol.adl_drop`): base 1.7–2.3 %/mes,
+  util 95 %, colas ≤ −4 % en 1.3–3.5 % de las ops (real 7/19). **No calibra**: reproduce BULLA #67 (−39 vs −34) pero
+  no #68 (mejor −14.6 vs −28.5). El motor sigue sin ver la cola real → sus estudios son indicativos.
+- **Consenso**: el tramo 8.5–10 rinde más por op (2.4 %) pero tiene el peor p1 (−15 %) y más ADL (8 %). Re-estimado
+  con el neto del motor, la vol pasa a votar **en contra** (rng24−, vol7−). v2 ≈ v1 (+0.01/+0.04 pp, menor DD); con
+  2 trimestres de test no pasa. Se mantiene v1.
+- **Monto sugerido** (C1 costo, C2 presupuesto de cola, C3): no pasa; C2/C3 −0.16 pp/mes.
+- **Mercado bajista**: el motor no cae en meses de funding bajo (+1.4–1.7 %/mes); Simple Earn del USDT ocioso
+  ≈ 0.03 pp/mes (no pasa). **Carry inverso** (long perp + short spot con margin, CEX): +1.40 %/mes, IC [0.22, 0.47] %
+  por op, +1.68 %/mes en meses de funding bajo → **pasa el gate**, pero con interés ×2 pierde (−1.19): frágil;
+  préstamo histórico y disponibilidad sin verificar. Siguiente: medir tasas/disponibilidad en vivo 2–4 semanas antes
+  de un modo nuevo (otro PR).
+- **Extremos direccionales** (long/short en funding ≥ 0.30 %/día): ninguna regla pasa; P(+30 % antes de −15 %) en
+  14 d = 19 %; la mediana a 14 d es −6 %. No hay módulo de longs.
 
 ## Stack
 | Capa | Tecnología |
@@ -66,7 +81,8 @@ seguros SL/venta límite Kyber, rebalanceo spot→margen. Usuarios = inversores 
 convergencia; reglas LLM X4/E5 y LLM en prod; guarda de basis del rebalanceo 1–4 %; recalibrar consenso o "APR
 esperado"; ranking por probabilidad; cross_exchange/DeFi; recarga de margen; límites pareados; salida antes del SL;
 SL sobre LAST; sin límite Kyber; trailing stop; F 0.85/0.9; leverage sin rebalanceo; filtros de vol7/rng24, tamaño
-0.5× por riesgo y 8 cupos en el motor actual (2026-12-13). Detalle y cifras:
+0.5× por riesgo y 8 cupos en el motor actual (2026-12-13); consenso v2 con label neto, monto sugerido C1–C3,
+Simple Earn del USDT ocioso, longs/shorts en funding extremo (2026-12-13, motor v2). Detalle y cifras:
 `docs/decisiones/historial-estudios.md`.
 
 ## Calendario de chequeos pre-registrados
