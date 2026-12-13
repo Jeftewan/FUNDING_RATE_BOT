@@ -9,6 +9,18 @@ Funding carry delta-neutral en **Binance spot_perp**: long spot + short perp. El
 (spot on-chain en BSC vía wallet dedicada, perp en Binance). Ejecución semi-automática (botón) con jobs en background,
 seguros SL/venta límite Kyber, rebalanceo spot→margen. Usuarios = inversores (capital propio, keys propias).
 
+## Brecha backtest → real (2026-12-13, `reports/gap_study_20261213.md`)
+- Unidad: %/mes sobre el capital desplegado; motor = política de prod a 1x.
+- **Motor** +1.35. **Trades normales reales** +0.50: funding −0.10 frente al motor; precio y fees −0.75, por tenencias
+  cortas y basis de entrada negativa antes del 20-nov.
+- **Colas** −5.37: 7 de 19 trades, −528 USD. **Real total** −4.87 (sin el JCT de suerte). Utilización ponderada 78 %.
+- Funding de entrada extremo (≥ 0.10 % por período): 4 trades, 3 colas, −462 USD. El resto: 15 trades, −24 USD.
+- Palancas pre-registradas (`reports/prereg_20261213.md` → `tail_filter_study_20261213.md`): **ninguna pasa**.
+  Se probaron filtros de funding, vol7 y rng24, tamaño 0.5× y 8 cupos.
+- El motor premia el funding extremo: filtrarlo cuesta 0.3–0.5 pp/mes. **No modela ADL** y su universo (24 tokens)
+  no incluye BULLA. Sin cambio de código.
+- Siguiente paso: ADL en `_exec_engine` + universo con los tokens nuevos (`exec_study --fetch`) y re-correr F1.
+
 ## Stack
 | Capa | Tecnología |
 |------|-----------|
@@ -53,7 +65,8 @@ seguros SL/venta límite Kyber, rebalanceo spot→margen. Usuarios = inversores 
 θ adaptativo o por token; tamaño por token; ejecutar ya; umbrales de entrada 0.5–0.75; toma de ganancia por
 convergencia; reglas LLM X4/E5 y LLM en prod; guarda de basis del rebalanceo 1–4 %; recalibrar consenso o "APR
 esperado"; ranking por probabilidad; cross_exchange/DeFi; recarga de margen; límites pareados; salida antes del SL;
-SL sobre LAST; sin límite Kyber; trailing stop; F 0.85/0.9; leverage sin rebalanceo. Detalle y cifras:
+SL sobre LAST; sin límite Kyber; trailing stop; F 0.85/0.9; leverage sin rebalanceo; filtros de vol7/rng24, tamaño
+0.5× por riesgo y 8 cupos en el motor actual (2026-12-13). Detalle y cifras:
 `docs/decisiones/historial-estudios.md`.
 
 ## Calendario de chequeos pre-registrados

@@ -3,6 +3,62 @@
 Orden: más reciente primero. Cada sección conserva el texto original.
 
 
+## Brecha backtest → real y palancas de cola (2026-12-13, rama `feat/profitability-20261213`)
+
+`scripts/gap_study.py` (cachés `cache/ops_review/db.pkl` y `cache/profit_study_signals.pkl`, sin red) →
+`reports/gap_study_20261213.md`. Trades auto cerrados desde 2026-10-20 con capital > 200 USD: 20.
+
+Cascada en %/mes sobre el capital desplegado, a 1x:
+
+| Paso | %/mes |
+|---|---|
+| Motor (prod) | +1.35 |
+| Δ funding | −0.10 |
+| Δ precio + fees | −0.75 |
+| **Trades normales** | **+0.50** (12 trades) |
+| Δ colas | −5.37 (7 trades, −528 USD) |
+| **Real sin la suerte de JCT** | **−4.87** |
+
+- Utilización ponderada: 78 %. Usuario 2: 31 %, comparte cuenta con el 4.
+- Funding de entrada ≥ 0.10 % por período: 4 trades, 3 colas, −462 USD. El resto: 15 trades, −24 USD.
+- Basis de los trades normales (mediana):
+
+  | Periodo | Entrada | Salida | Precio (% del capital) |
+  |---|---|---|---|
+  | Antes del 20-nov | −0.19 | +0.40 | −0.32 |
+  | Después | +0.12 | +0.21 | −0.20 |
+
+  La espera de entrada ya corrigió la mayor parte.
+- Los cierres manuales de trades normales se hicieron con funding positivo en el piso (~0.005 % por período).
+
+**Palancas** (pre-registro `reports/prereg_20261213.md`, commit previo) → `scripts/tail_filter_study.py` →
+`reports/tail_filter_study_20261213.md`. Base: B, a 2.13/2.21 %/mes con 5k/10k.
+
+| Variante | Δ %/mes (5k / 10k) | Resultado |
+|---|---|---|
+| F1a funding < 0.30 %/d | −0.32 / −0.49 | falla |
+| F1b funding < 0.50 %/d | −0.38 / −0.40 | falla |
+| F2 vol7 | −0.04 a −0.35 | falla |
+| F3a rng24 ≤ 33.2 | +0.08 / +0.05 | solo 2/4 trimestres → no pasa |
+| S1 tamaño 0.5× | −0.64 / −0.44 | falla |
+| C8 8 cupos | −0.39 / −0.45 | falla |
+
+**Ninguna pasa → sin cambio de código.**
+
+- **Por qué el motor no lo ve**: no modela ADL. En un desplome el short gana y cubre el spot, mientras que en la
+  realidad Binance cierra el short y el spot queda desnudo con el on-chain ~30 % debajo (BULLA).
+- Además, su universo (24 tokens con velas 1m) no incluye BULLA, TAC, TRADOOR, LIGHT, PIEVERSE ni VELVET.
+- En el motor, el funding alto es lo más rentable (+3.6 % por operación en ≥ 1 %/día).
+- **Siguiente paso**:
+  - modelar ADL en `_exec_engine.lifecycle` (desplome ≥ X % en ventana corta → short cerrado al perp, spot vendido
+    con `fast` al on-chain);
+  - bajar velas 1m de los tokens nuevos (`exec_study --fetch`);
+  - re-correr F1 con el mismo pre-registro.
+
+  Alternativa sin backtest (decisión de riesgo del usuario): tope de exposición conjunta por token con funding
+  extremo (BULLA estuvo en dos usuarios a la vez).
+- Fuera de este ciclo, con motivo en el pre-registro: leverage 2x, selección, tenencia, utilización.
+
 ## BULLA #67/#68: desplome, ADL y spot desnudo (2026-12-11, rama `fix/bulla-adl-20261211`)
 
 `reports/bulla_adl_20261211.md`. 12-05 04–08 UTC BULLA cayó ~90 %; a las 05:59:36 Binance cerró ambos shorts por
