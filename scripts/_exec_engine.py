@@ -47,6 +47,7 @@ PERP_COST = 0.05      # taker del perp, % por lado
 SL_SLIP = 0.005       # llenado del STOP_MARKET sobre el trigger (ARIA +0.33 %, AIN +1.39 %)
 LO_EDGE = 0.005       # la límite Kyber se llena si el on-chain la supera en 0.5 %
 RHO = 0.8             # retención del empuje propio por minuto (execution_decomp, job #35)
+ADL_LAG = 2           # min entre el ADL y la primera venta del spot (vigilante cada 60 s + arranque del job)
 RUNNER_T, RUNNER_TP = 60, 0.20
 QUARTER_MS = 91 * 86400 * 1000
 WEEK_MS = 7 * 86400 * 1000
@@ -222,6 +223,11 @@ class Pol:
     a_slices: int = 4         # venta del spot desnudo (caso A)
     a_gap: int = 0            # min entre esos tramos (0 = misma vela)
     b_mode: str = "runner"    # caso B: runner (TP −20 % / 1 h) | now
+    # ADL (BULLA #67/#68, 2026-12-05): desplome ≥ adl_drop desde el máximo de adl_win min con el short en
+    # ganancia → Binance cierra el short al precio del umbral (sin fee) y el spot queda desnudo; se vende ya,
+    # sin pausas (`_falling_naked` de prod). None = sin ADL (motor v1).
+    adl_drop: float = None
+    adl_win: int = 240
 
 
 def _first(mask) -> int:
@@ -261,6 +267,13 @@ class Sym:
         k = min(k, self.n - 1)
         last = int(self.last[k])
         return last if last >= 0 and k - last <= 60 else None
+
+    def adl_ref(self, win):
+        """Máximo del perp en los `win` minutos previos a cada vela (sin la vela)."""
+        key = ("adl", win)
+        if key not in self._cache:
+            self._cache[key] = pd.Series(self.ph).rolling(win, min_periods=1).max().shift(1).bfill().to_numpy()
+        return self._cache[key]
 
     def ex(self, side, c):
         key = (side, round(c, 5))
@@ -350,9 +363,20 @@ def protect(S, k0, k1, PE, SE, usd, pol, lev, sl_slip=SL_SLIP, naked_extra=0.0):
     tp = _first(trig[k0:k1] >= sl)
     lim = sl * (1 - pol.delta) if pol.delta is not None else None
     tl = _first(S.sh[k0:k1] >= lim * (1 + LO_EDGE)) if lim else -1
+    td = -1
+    if pol.adl_drop is not None:
+        thr = S.adl_ref(pol.adl_win)[k0:k1] * (1 - pol.adl_drop)
+        td = _first((S.pl[k0:k1] <= thr) & (thr < PE))
+    end = S.n - 1
+    if td >= 0 and all(x < 0 or td < x for x in (tp, tl)):   # D: ADL en el desplome
+        t = k0 + td
+        p_adl = float(thr[td])
+        j = min(t + ADL_LAG, end)
+        fast = Pol("adl", a_slices=pol.a_slices, a_gap=0)
+        sell, j = naked_sell(S, j, usd * S.scf[j] / SE, fast)
+        return sell * (1 - naked_extra) / SE - p_adl / PE, j, "D"
     if tp < 0 and tl < 0:
         return None
-    end = S.n - 1
     taker = 1 + PERP_COST / 100
 
     def stop_fill(t):
@@ -424,7 +448,7 @@ def lifecycle(S, t, usd, pol, hold, lev=1.0, rho=RHO, sl_slip=SL_SLIP, naked_ext
     if ev:
         val, j, case = ev
         fund = (S.G[j] - G0) / PE
-        code = {"A": 2, "B": 3, "AB": 4}[case]
+        code = {"A": 2, "B": 3, "AB": 4, "D": 5}[case]
     else:
         val = sum(w * (S.sc[j] * (1 - c / 100) / SE - S.pc[j] * (1 + PERP_COST / 100) / PE) for j, c, w in outs)
         fund = sum(w * (S.G[j] - G0) for j, _, w in outs) / PE
