@@ -7,7 +7,8 @@ un thread por job ejecuta vía trade_executor y persiste progreso/resultado.
 Recuperación: al arrancar, los jobs que quedaron 'running' (redeploy de
 Railway mata los threads) se RECONCILIAN contra el exchange por clientOrderId
 (bsy{job}-…): se re-cubre el perp hasta igualar el spot en manos de la
-posición y se guarda/actualiza la posición con lo realmente ejecutado.
+posición y se guarda/actualiza la posición con lo realmente ejecutado. La pierna
+BSC no tiene clientOrderId: se reconstruye con los hashes de progress_json["spot_txs"].
 Nunca se reanuda un TWAP a ciegas: el usuario decide lanzar el resto.
 
 Límite: 1 job activo por usuario para las acciones del usuario (submit_exclusive,
@@ -17,7 +18,7 @@ aunque haya otro job: la pierna descubierta no puede esperar a un TWAP ajeno.
 import logging
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 log = logging.getLogger("bot.jobs")
 
@@ -38,6 +39,12 @@ FIRE_BASIS_MARGIN = 0.25
 # Lecturas de la espera que se guardan (progress_json y, al disparar, params): la primera (al pedir) y
 # las últimas N. Miden la caída lectura → llenado (reports/ops_review_20261124.md).
 MAX_WAIT_READS = 500
+# Reconciliación tras un reinicio: margen para que un contenedor viejo aún vivo vea la cancelación y
+# termine él mismo, reintentos ante lecturas fallidas y antigüedad máxima de lo que se reintenta.
+RECONCILE_GRACE_S = 30
+RECONCILE_TRIES = 3
+RECONCILE_MAX_AGE_DAYS = 7
+NOT_RECONCILED = "Interrumpido y NO reconciliado"
 
 
 def wait_params(side: str) -> dict:
@@ -294,7 +301,8 @@ class JobRunner:
                 return None
             return {"id": job.id, "user_id": job.user_id, "kind": job.kind,
                     "params": dict(job.params_json or {}), "status": job.status,
-                    "created_at": job.created_at, "position_id": job.position_id}
+                    "created_at": job.created_at, "position_id": job.position_id,
+                    "progress": dict(job.progress_json or {})}
 
     def _alert(self, uid, symbol, msg, severity="CRITICAL", typ="EXEC_FAILURE"):
         if not self.worker or not self.worker.email_notifier:
@@ -312,12 +320,14 @@ class JobRunner:
     # ── Ejecución ──────────────────────────────────────────────────────
     def _ctx(self, jid):
         from exchanges.trade_executor import ExecContext
-        last = {"t": 0}
+        last = {"t": 0, "txs": 0}
 
         def progress(data):
-            # Throttle de escrituras a DB (≥1 s entre updates).
-            if time.time() - last["t"] >= 1:
-                last["t"] = time.time()
+            # Throttle de escrituras a DB (≥1 s entre updates), salvo un swap nuevo: su hash es lo
+            # único que permite reconciliarlo si el proceso muere.
+            txs = len(data.get("spot_txs") or [])
+            if txs != last["txs"] or time.time() - last["t"] >= 1:
+                last.update(t=time.time(), txs=txs)
                 self._update(jid, progress_json=data)
 
         return ExecContext(job_id=jid, progress=progress, cancelled=lambda: self._cancelled(jid))
@@ -397,11 +407,7 @@ class JobRunner:
         if fill and (fill.get("perp_qty") or 0) > 0:
             # entry_time = inicio de la ejecución: el funding cobrado durante un TWAP largo
             # también pertenece a esta posición; las horas en espera de basis, no.
-            started = job.get("created_at")
-            entry_ms = int(started.replace(tzinfo=timezone.utc).timestamp() * 1000) if started else None
-            if p.get("fired_at"):
-                entry_ms = int(float(p["fired_at"]) * 1000)
-            pos_id = self._save_open_position(uid, jid, opp, p, fill, entry_ms=entry_ms)
+            pos_id = self._save_open_position(uid, jid, opp, p, fill, entry_ms=self._entry_ms(job))
         prot = None
         # También una apertura parcial (falló la cobertura del resto) queda con seguros.
         if pos_id and mode == "spot_perp":
@@ -421,38 +427,27 @@ class JobRunner:
         elif "unwound" in res or res.get("code") == "HEDGE_FAILED":
             self._alert(uid, sym, f"Fallo al abrir {sym} (auto): {res.get('msg', '')}")
 
+    @staticmethod
+    def _entry_ms(job):
+        if job["params"].get("fired_at"):
+            return int(float(job["params"]["fired_at"]) * 1000)
+        started = job.get("created_at")
+        return int(started.replace(tzinfo=timezone.utc).timestamp() * 1000) if started else None
+
     # ── «Completar apertura»: suma a una posición auto existente ──────
     def _finish_topup(self, job, res, fill, creds, ctx):
         """Las piernas nuevas se suman a la posición (BULLA #60: la apertura quedó en 1 de 3
         tramos) y los seguros se re-colocan sobre el total: la venta límite spot solo cubría
         la cantidad anterior y el SL se recalcula con la liquidación nueva."""
-        from exchanges import trade_executor as texec
         jid, uid, p = job["id"], job["user_id"], job["params"]
         pos_id = int(p["topup_of"])
         sym = p.get("symbol", "")
         added = bool(fill and (fill.get("perp_qty") or 0) > 0)
         if added:
             self._merge_topup(pos_id, jid, fill)
-            pos = self._load_pos(pos_id)
-            if pos and pos.get("protection"):
-                try:
-                    wallet, _ = self._bsc_args(uid, pos, p.get("token"))
-                    hit = texec.cancel_protection(creds, pos, wallet)
-                except Exception as e:
-                    log.exception(f"topup job {jid}: cancelar seguros pos={pos_id}: {e}")
-                    hit = None
-                    self._alert(uid, sym, f"Apertura de {sym} completada, pero los seguros previos no se "
-                                          f"pudieron reemplazar ({e}): la venta límite spot cubre solo la "
-                                          f"cantidad anterior. Revisa los seguros.", severity="WARNING")
-                if hit is not None:
-                    if any(float(hit.get(k) or 0) > 0 for k in ("perp_filled", "spot_filled")):
-                        # Un seguro se llenó durante la ejecución: el vigilante cierra la otra pierna.
-                        self._alert(uid, sym, f"Un seguro de {sym} se llenó mientras se completaba la "
-                                              f"apertura; no se re-colocan. Revisa la posición.")
-                    else:
-                        res["protection"] = self._protect(uid, pos_id, creds, ctx, token=p.get("token"))
-            elif pos:
-                res["protection"] = self._protect(uid, pos_id, creds, ctx, token=p.get("token"))
+            prot = self._replace_protection(uid, pos_id, creds, ctx, p.get("token"))
+            if prot:
+                res["protection"] = prot
         status = "done" if res.get("ok") else "failed"
         self._update(jid, status=status, result_json=_jsonable(res), position_id=pos_id,
                      error=None if res.get("ok") else res.get("msg"))
@@ -554,6 +549,31 @@ class JobRunner:
                                   + "; ".join(prot["errors"]))
         self._save_protection(pos_id, prot)
         return prot
+
+    def _replace_protection(self, uid, pos_id, creds, ctx=None, token=None):
+        """Cambió la cantidad de la posición: cancela los seguros previos y los coloca sobre lo que
+        hay ahora. None si no se re-colocaron (no se pudieron cancelar o alguno ya se llenó)."""
+        from exchanges import trade_executor as texec
+        pos = self._load_pos(pos_id)
+        if not pos:
+            return None
+        sym = pos.get("symbol", "")
+        if pos.get("protection"):
+            try:
+                wallet, _ = self._bsc_args(uid, pos, token)
+                hit = texec.cancel_protection(creds, pos, wallet)
+            except Exception as e:
+                log.exception(f"cancelar seguros pos={pos_id}: {e}")
+                self._alert(uid, sym, f"La cantidad de {sym} cambió, pero los seguros previos no se "
+                                      f"pudieron reemplazar ({e}): cubren solo la cantidad anterior. "
+                                      f"Revisa los seguros.", severity="WARNING")
+                return None
+            if any(float(hit.get(k) or 0) > 0 for k in ("perp_filled", "spot_filled")):
+                # Un seguro se llenó durante la ejecución: el vigilante cierra la otra pierna.
+                self._alert(uid, sym, f"Un seguro de {sym} se llenó durante la ejecución; no se "
+                                      f"re-colocan. Revisa la posición.")
+                return None
+        return self._protect(uid, pos_id, creds, ctx, token=token)
 
     def _restore_protection(self, uid, pos, creds, token=None):
         """Tras un cierre fallido/parcial: si los seguros se cancelaron, se vuelven
@@ -785,6 +805,14 @@ class JobRunner:
             with self.app.app_context():
                 stale = [(j.id, j.status, j.kind) for j in
                          ExecutionJob.query.filter(ExecutionJob.status.in_(_ACTIVE + (_ARMED,))).all()]
+                # Aperturas que un arranque anterior no pudo reconciliar (FOLKS, job #84): las piernas
+                # existen sin posición ni seguros. Solo aperturas nuevas: no llegaron a registrarse.
+                since = datetime.now(timezone.utc) - timedelta(days=RECONCILE_MAX_AGE_DAYS)
+                stale += [(j.id, j.status, j.kind) for j in ExecutionJob.query.filter(
+                    ExecutionJob.status == "interrupted", ExecutionJob.kind == "open",
+                    ExecutionJob.position_id.is_(None), ExecutionJob.created_at >= since,
+                    ExecutionJob.error.like(NOT_RECONCILED + "%")).all()
+                    if not self._active_symbol(j.user_id, (j.params_json or {}).get("symbol"))]
         except Exception as e:
             log.warning(f"job recovery query failed: {e}")
             return
@@ -812,7 +840,7 @@ class JobRunner:
             except Exception as e:
                 log.exception(f"reconcile job {jid} failed: {e}")
                 self._update(jid, status="interrupted",
-                             error=f"Interrumpido y NO reconciliado: {e} — revisa el exchange")
+                             error=f"{NOT_RECONCILED}: {e} — revisa el exchange")
                 job = self._load(jid)
                 if job:
                     self._alert(job["user_id"], job["params"].get("symbol", ""),
@@ -824,8 +852,18 @@ class JobRunner:
         from core.db_models import UserPosition
         from core.db_persistence import DBPersistence
         from exchanges import trade_executor as texec
+        # Un contenedor viejo aún vivo deja de operar y, si termina él mismo, ya guardó el resultado.
+        retry = self._load(jid)["status"] == "interrupted"
+        self._update(jid, cancel_requested=True, status="running")
+        if not retry:
+            time.sleep(RECONCILE_GRACE_S)
         job = self._load(jid)
+        if job["status"] != "running":
+            return
         uid, p = job["user_id"], job["params"]
+        if (p.get("spot_venue") == "bsc" or (job["kind"] != "open" and
+                                             (self._load_pos(p["position_id"]) or {}).get("spot_venue") == "bsc")):
+            return self._reconcile_onchain(job)
         if job["kind"] == "open":
             opp = p["opportunity"]
             symbol, exchange = opp.get("symbol", ""), opp.get("exchange", "")
@@ -837,9 +875,8 @@ class JobRunner:
             symbol, exchange = pos.get("symbol", ""), pos.get("exchange", "")
             opp = None
         mode = (opp or pos or {}).get("mode", "spot_perp")
-        venue = p.get("spot_venue") or (pos or {}).get("spot_venue")
-        if mode != "spot_perp" or venue == "bsc":
-            raise RuntimeError("reconciliación automática solo para spot_perp en CEX")
+        if mode != "spot_perp":
+            raise RuntimeError("reconciliación automática solo para spot_perp")
         if p.get("topup_of"):
             # Guardaría una posición nueva en vez de sumar a la existente.
             raise RuntimeError("reconciliación automática no soporta «Completar apertura»")
@@ -859,7 +896,9 @@ class JobRunner:
                     "exposure": rec["perp_qty"] * mark, "spot_venue": exchange.lower(),
                     "capital_used": rec["spot_qty"] * mark + rec["perp_qty"] * mark / max(1, int(p["leverage"])),
                     "entry_mode": "reconciled", "partial_note": rec["msg"],
-                })
+                }, entry_ms=self._entry_ms(job))
+                if pos_id:
+                    self._protect(uid, pos_id, {exchange.lower(): creds})
         else:
             with self.app.app_context():
                 row = UserPosition.query.get(int(p["position_id"]))
@@ -872,6 +911,111 @@ class JobRunner:
                      result_json={"reconciled": rec}, error=f"Interrumpido por reinicio. {rec['msg']}")
         self._alert(uid, symbol, f"Job #{jid} interrumpido por reinicio. {rec['msg']}",
                     severity="WARNING")
+
+
+    def _active_symbol(self, uid, symbol):
+        """Posición activa del usuario en el símbolo (requiere app context)."""
+        from core.db_models import UserPosition
+        return UserPosition.query.filter_by(user_id=uid, symbol=symbol, status="active").first()
+
+    def _reconcile_onchain(self, job):
+        """Job con pierna spot en BSC: registra lo ejecutado y repone los seguros. No sigue
+        comprando ni vendiendo el resto: lo decide el usuario («Completar apertura» o cerrar)."""
+        from core.db_models import UserPosition
+        from exchanges import trade_executor as texec
+        jid, uid, p, opening = job["id"], job["user_id"], job["params"], job["kind"] == "open"
+        sym = p.get("symbol") or (p.get("opportunity") or {}).get("symbol", "")
+        base_id = p.get("topup_of") if opening else p["position_id"]
+        pos = self._load_pos(base_id) if base_id else None
+        if base_id and not pos:
+            raise RuntimeError(f"la posición {base_id} ya no está activa")
+        sym = sym or pos["symbol"]
+        exchange = (pos or p["opportunity"]).get("exchange", "")
+        with self.app.app_context():
+            prev = None if base_id else self._active_symbol(uid, sym)
+            prev = (prev.id, prev.job_id) if prev else None
+            other = sum(float(r.spot_qty or 0) for r in UserPosition.query.filter_by(
+                user_id=uid, symbol=sym, status="active", spot_venue="bsc") if r.id != int(base_id or 0))
+            token = p.get("token") or (position_token(pos) if pos else None)
+        if prev and prev[1] != jid:
+            raise RuntimeError(f"ya hay otra posición activa de {sym} (#{prev[0]})")
+        creds = self._creds(uid, [exchange])
+        if prev:
+            # Murió entre guardar la posición y cerrar el job.
+            if not (self._load_pos(prev[0]) or {}).get("protection"):
+                self._protect(uid, prev[0], creds, token=token)
+            self._update(jid, status="interrupted", position_id=prev[0],
+                         error="Interrumpido por reinicio; la posición ya estaba registrada")
+            return
+        if not token:
+            raise RuntimeError(f"sin datos del token BSC de {sym}")
+        since_ms = int(job["created_at"].replace(tzinfo=timezone.utc).timestamp() * 1000) - 60_000
+        for attempt in range(RECONCILE_TRIES):
+            try:
+                rec = texec.reconcile_onchain(
+                    creds[exchange.lower()], exchange, sym, f"bsy{jid}-", since_ms, job["kind"],
+                    self._swap_leg_factory(uid, token), progress=job["progress"], position=pos,
+                    other_spot=other, basis_pct=(p.get("fire_read") or {}).get("basis_pct"))
+                break
+            except Exception as e:
+                if attempt == RECONCILE_TRIES - 1:
+                    raise
+                log.warning(f"reconcile job {jid} intento {attempt + 1}: {e}")
+                time.sleep(RECONCILE_GRACE_S)
+
+        note = f"Interrumpido por reinicio. {rec['msg']}"
+        pos_id = int(base_id) if base_id else None
+        ids = rec["spot_txs"] + rec["perp_ids"]
+        legs = [{"side": "buy" if opening else "sell", "kind": "spot", "exchange": "BSC",
+                 "amount": rec["spot_qty"], "price": rec["spot_px"], "order_ids": rec["spot_txs"]},
+                {"side": "sell" if opening else "buy", "kind": "perp", "exchange": exchange,
+                 "amount": rec["perp_qty"], "price": rec["perp_px"], "order_ids": rec["perp_ids"]}]
+        if opening and rec["perp_qty"] > 0:
+            exposure = rec["perp_qty"] * rec["perp_px"]
+            fill = {"spot_qty": rec["spot_qty"], "perp_qty": rec["perp_qty"], "entry_price": rec["perp_px"],
+                    "spot_avg_price_gross": rec["spot_px"], "entry_fees_usd": rec["fees_usd"],
+                    "exposure": exposure, "spot_venue": "bsc", "entry_mode": "reconciled",
+                    "capital_used": rec["spot_usdt"] + exposure / max(1, int(p["leverage"])),
+                    "basis_pct": round((rec["perp_px"] / rec["spot_px"] - 1) * 100, 4) if rec["spot_px"] else None,
+                    "partial_note": note, "order_ids": ids, "legs": legs}
+            if pos_id:
+                self._merge_topup(pos_id, jid, fill)
+                self._replace_protection(uid, pos_id, creds, token=token)
+            else:
+                pos_id = self._save_open_position(uid, jid, p["opportunity"], p, fill, entry_ms=self._entry_ms(job))
+                if pos_id:
+                    self._protect(uid, pos_id, creds, token=token)
+            note += f". Van {fill['capital_used']:.0f} de {float(p['capital']):.0f} USD; el resto, con «Completar apertura»"
+        elif not opening:
+            self._reconcile_close(uid, jid, pos, rec, ids, legs, note, creds, token)
+            note += ". Posición cerrada" if rec["flat"] else ". El resto sigue abierto: vuelve a cerrarla si quieres"
+        self._update(jid, status="interrupted", position_id=pos_id, error=note,
+                     result_json={"reconciled": _jsonable(rec)})
+        self._alert(uid, sym, f"Job #{jid}: {note}",
+                    severity="CRITICAL" if "FALLIDO" in str(rec["adjusted"]) else "WARNING")
+
+    def _reconcile_close(self, uid, jid, pos, rec, ids, legs, note, creds, token):
+        sold, bought = rec["spot_qty"], rec["perp_qty"]
+        unknown = ("el job no guardó sus swaps" if rec["estimated"] else
+                   "el short se cerró fuera del job interrumpido" if rec["short_missing"] else None)
+        spot_in, perp_in = pos.get("spot_entry_price"), pos.get("entry_price")
+        pnl = None
+        if not unknown and spot_in and perp_in:
+            pnl = round(rec["spot_usdt"] - spot_in * sold + perp_in * bought - rec["perp_cost"], 6)
+        res = {"spot_sold": sold, "perp_closed": bought, "price_pnl": pnl, "price_pnl_unknown": unknown,
+               "spot_exit_price": rec["spot_px"], "perp_exit_price": rec["perp_px"], "order_ids": ids,
+               "legs": legs, "partial_note": note,
+               "exec": {"spot_entry": spot_in, "perp_entry": perp_in, "spot_exit": rec["spot_px"],
+                        "perp_exit": rec["perp_px"], "spot_qty_out": sold, "perp_qty_out": bought}}
+        if rec["flat"]:
+            self._final_income(uid, pos)
+            self._finalize_close(uid, pos, rec["fees_usd"], res, jid)
+            return
+        if sold or bought:
+            self._apply_partial_close(pos, res, add_fees=rec["fees_usd"])
+        if not rec["short_missing"]:
+            # El cierre los cancela al empezar: lo que queda abierto estaba sin seguros.
+            self._replace_protection(uid, pos["id"], creds, token=token)
 
 
 def real_net_breakdown(row, res) -> dict:

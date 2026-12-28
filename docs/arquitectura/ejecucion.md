@@ -69,8 +69,8 @@ medir ρ real con `scripts/execution_decomp.py`. Si ρ ≈ 1, volver a 45 s.
   falta ≥ max(10 USD, 5 %)); botón en la tarjeta → `/api/execute_open` con `position_id` (mismo leverage, salta
   el guard de "una posición por símbolo", misma espera de basis). `jobs._finish_topup` suma piernas/fees/capital,
   promedia precios de entrada por cantidad (`payments_json` kind `topup`), cancela los seguros y los re-coloca
-  sobre el total (si alguno se llenó durante la ejecución, no los re-coloca y alerta). La reconciliación
-  automática no soporta top-ups. `_pos_to_dict` ahora incluye `job_id` (el fallback de `position_token` lo usaba).
+  sobre el total (si alguno se llenó durante la ejecución, no los re-coloca y alerta). Un top-up en BSC
+  interrumpido por un reinicio también se reconcilia; en CEX no. `_pos_to_dict` ahora incluye `job_id` (el fallback de `position_token` lo usaba).
   Tests: `tests/test_topup.py`.
 
 ### BULLA #60 y FIGHT #53 (user 2): SL con la límite Kyber ya llenada (2026-11-30, rama `fix/bulla60-fight53`)
@@ -146,11 +146,20 @@ Coloca y ejecuta las órdenes reales de ambas piernas con las API keys del usuar
 - **Cierre por cantidades persistidas** (`spot_qty`/`perp_qty`), nunca `exposure/precio`; capado por saldo libre y short real. Posiciones sin cantidades → no se cierran en auto.
 - **Preflight Binance**: Multi-Assets → `code=MULTI_ASSETS`; leverage > máximo (`leverageBracket`) → error; aislado + leverage verificados con `/fapi/v1/symbolConfig` (funciona sin posición). Hedge mode: ccxt traduce `hedged` → `positionSide`.
 - **Idempotencia**: `clientOrderId = bsy{job}-{leg}{n}`. `reconcile_spot_perp` recalcula lo ejecutado desde el exchange y re-cubre el perp hasta igualar el spot.
+- **Reinicio a mitad de un job con spot en BSC** (`reconcile_onchain`, `jobs._reconcile_onchain`; FOLKS, job #84,
+  2026-12-28: el deploy del PR #137 lo mató en el tramo 4 de 6 y las piernas quedaron sin posición ni seguros). Un swap
+  no tiene `clientOrderId`: su hash se guarda en `progress_json.spot_txs` al transmitirlo, antes del recibo. Al arrancar
+  se suman los `Transfer` de esos recibos y las órdenes `bsy{job}-`, y se contrasta con el saldo de la wallet y el short
+  real (tolerancia 0.5 %); si no cuadra o una lectura falla (3 intentos), no opera y alerta. Después cubre el delta,
+  registra apertura / top-up / cierre y coloca los seguros. No ejecuta los tramos que faltaban: «Completar apertura».
+  Un cierre con el short ya ausente (SL, ADL) nunca abre short; su PnL queda `price_pnl_unknown`. Un job sin hashes usa
+  la cantidad de su progreso y un costo estimado (la nota lo dice). Las aperturas «NO reconciliado» de los últimos
+  7 días se reintentan en cada arranque. Tests: `tests/test_reconcile_bsc.py`.
 - `cross_exchange`: límites en ambas piernas con polling **conjunto**; el exceso de la pierna más llena se deshace (posición = cantidad emparejada).
 - Liquidación estimada short aislado: `entry·(1 + 1/L − mmr)`; advertencia (no bloqueo) si distancia < 33%.
 
 ### Jobs en background (`execution/jobs.py`, tabla `execution_jobs`)
-`POST /api/execute_open|close` (no dry-run) crea un job y devuelve `job_id`; un thread por job ejecuta y guarda la posición con fills reales (`source='auto'`, `job_id`, `spot_qty`, `perp_qty`, `spot_venue`, `entry_basis_pct`, `entry_mode`). Máx. 1 job activo por usuario; cancelable (`/api/exec/jobs/<id>/cancel` → termina cubriendo). Al arrancar, los jobs `running` se **reconcilian** (CEX) y quedan `interrupted` con alerta; no se reanuda un TWAP a ciegas. Fallos con piernas llenas → alerta `EXEC_FAILURE`; éxito → `EXEC_DONE`.
+`POST /api/execute_open|close` (no dry-run) crea un job y devuelve `job_id`; un thread por job ejecuta y guarda la posición con fills reales (`source='auto'`, `job_id`, `spot_qty`, `perp_qty`, `spot_venue`, `entry_basis_pct`, `entry_mode`). Máx. 1 job activo por usuario; cancelable (`/api/exec/jobs/<id>/cancel` → termina cubriendo). Al arrancar, los jobs `running` se **reconcilian** (CEX y BSC) y quedan `interrupted` con alerta; no se reanuda un TWAP a ciegas. Fallos con piernas llenas → alerta `EXEC_FAILURE`; éxito → `EXEC_DONE`.
 
 ### Sync de cuenta real (`execution/account_sync.py`, `exchanges/binance_account.py`)
 Cada 5 min (y bajo demanda) por usuario con keys de Binance → `user_account_snapshots`:

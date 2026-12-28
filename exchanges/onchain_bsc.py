@@ -469,6 +469,7 @@ class BscSpotLeg:
         meta = {}
         txh = _sign_and_send(self.wallet, q["tx"], self.agg, allow_public=allow_public, meta=meta)
         self.order_ids.append(txh)
+        self.ctx.spot_tx(txh)     # antes del recibo: un reinicio aquí no puede perder el swap
         rc = wait_receipt(txh)
         self._gas_fee(rc)
         if int(rc.get("status", "0x0"), 16) != 1:

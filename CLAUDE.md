@@ -76,6 +76,8 @@ seguros SL/venta límite Kyber, rebalanceo spot→margen. Usuarios = inversores 
 - **Estudios**: criterio fijado y commiteado **antes** de correr (`reports/prereg_*.md`); motor único
   `scripts/_exec_engine.py`; no repetir variantes descartadas (lista abajo).
 - Cambios en prod de dinero real: los prueba el usuario desde la UI con montos mínimos.
+- **Antes de mergear a `main`** (redeploya y mata los threads): que no haya filas `running` en `execution_jobs`. Un job
+  interrumpido se reconcilia al arrancar, pero no ejecuta los tramos que faltaban (FOLKS, job #84). `armed` no estorba.
 
 ## Configuración vigente (decisiones)
 - Solo Binance + spot_perp (`ENABLED_EXCHANGES=binance`, `ARBITRAGE_MODES=spot_perp`, `DEFI_ENABLED=0`).
