@@ -4,7 +4,7 @@
     python -u scripts/refresh_data.py --only bars        # una fuente
     python -u scripts/refresh_data.py --check            # tabla de última fecha y huecos; sale con 1 si algo falta
 
-Fuentes (en orden de dependencia): funding → signals, bars, tokens → candidates → alpha1m → engine.
+Fuentes (en orden de dependencia): funding → signals, bars, tokens → candidates → cost, alpha1m → engine.
 `engine` re-simula el motor v2 hasta hoy. Los trades reales se bajan aparte: ops_review.py --fetch db --railway.
 """
 import argparse
@@ -26,7 +26,7 @@ from binance_dataset import FAPI, OUT_CSV, SAPI, _get, s3_symbols  # noqa: E402
 BIN = ROOT / "cache" / "binance"
 QUARTER = "2026-10-01"
 MAX_AGE_H = 48
-ORDER = ("funding", "signals", "bars", "tokens", "candidates", "alpha1m", "engine")
+ORDER = ("funding", "signals", "bars", "tokens", "candidates", "cost", "alpha1m", "engine")
 
 
 def exchange_info():
@@ -72,6 +72,22 @@ def candidates(_):
     ml_v2.build(True)
 
 
+def cost(_):
+    """Comisión e impacto on-chain (Kyber) de los tokens del motor; un token sin cotización conserva su fila anterior."""
+    import _exec_engine as E
+    import engine_v2
+    old = pd.read_csv(E.COST_CSV)
+    try:
+        E.refresh_cost(engine_v2.universe()[0])
+        new = pd.read_csv(E.COST_CSV).dropna(subset=["slope_pct_per_usd"])
+    except BaseException:
+        old.to_csv(E.COST_CSV, index=False)
+        raise
+    out = pd.concat([new, old[~old.symbol.isin(new.symbol)]])
+    out.sort_values("symbol").to_csv(E.COST_CSV, index=False)
+    print(f"costos: {len(new)} tokens nuevos, {len(out) - len(new)} conservados")
+
+
 def script(*args):
     r = subprocess.run([sys.executable, "-u", *args], cwd=ROOT)
     if r.returncode:
@@ -81,7 +97,7 @@ def script(*args):
 RUN = {"funding": lambda w: script("scripts/binance_dataset.py"),
        "signals": lambda w: script("scripts/signals_dataset.py", "--days",
                                    str((pd.Timestamp.now() - pd.Timestamp("2025-11-26")).days)),
-       "bars": bars, "tokens": tokens, "candidates": candidates,
+       "bars": bars, "tokens": tokens, "candidates": candidates, "cost": cost,
        "alpha1m": lambda w: script("scripts/engine_v2.py", "--fetch", "--workers", "8"),
        "engine": lambda w: script("scripts/engine_v2.py", "--run", "--workers", "8")}
 
