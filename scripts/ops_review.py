@@ -41,7 +41,9 @@ def _wallets():
             uid, addr = part.split(":", 1)
             MANUAL_WALLETS[int(uid)] = addr.strip()
 RAILWAY_PROJECT = "7dc7767e-983c-45a6-afc0-be5210dee632"
-RPC = "https://bsc-mainnet.nodereal.io/v1/64a9df0874fb4a93b9d0a3849de012d3"   # chainlist: getLogs histórico
+# getLogs histórico: BSC_LOGS_RPC_URL o el público de chainlist. Los demás RPC gratuitos no lo dan
+# (2026-12-28: 13 probados; tramos ≤ 100 bloques, sin historia o con clave).
+RPC = "https://bsc-mainnet.nodereal.io/v1/64a9df0874fb4a93b9d0a3849de012d3"
 TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 STABLES = {"0x55d398326f99059ff775485246999027b3197955": "USDT",
            "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d": "USDC",
@@ -194,15 +196,19 @@ def fetch_binance():
 # ───────────────────────── extracción: BSC on-chain ─────────────────────────
 def _rpc(method, params):
     last = None
+    url = os.environ.get("BSC_LOGS_RPC_URL") or RPC
     for i in range(6):
         try:
-            r = requests.post(RPC, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+            r = requests.post(url, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
                               timeout=60).json()
             if "result" in r:
                 return r["result"]
             last = r.get("error")
         except Exception as e:
             last = e
+        if "quota" in str(last).lower():      # reintentar no sirve: se renueva cada mes
+            raise RuntimeError(f"RPC {method}: cuota mensual agotada; definir BSC_LOGS_RPC_URL con otro "
+                               "endpoint de BSC que soporte eth_getLogs histórico")
         time.sleep(2 + 2 * i)
     raise RuntimeError(f"RPC {method}: {last}")
 
@@ -282,13 +288,14 @@ def fetch_chain(half_h=3, span=24_000):
     db, binance = _load("db"), _load("binance")
     out = _load("chain") or {"windows": {}, "meta": {}, "blocks": {}}
     out.setdefault("windows", {})
+    pending = [ev for ev in manual_events(db, binance) if (ev[1], ev[3]) not in out["windows"]]
+    if not pending:
+        print(f"on-chain: {len(out['windows'])} ventanas en caché, nada pendiente")
+        return
     head = int(_rpc("eth_blockNumber", []), 16)
     head_ts = _block_ts(head)
-    for ev in manual_events(db, binance):
-        uid, pid, sym, side, ts, q, usd = ev
+    for uid, pid, sym, side, ts, q, usd in pending:
         key = (pid, side)
-        if key in out["windows"]:
-            continue
         addr = MANUAL_WALLETS[uid].lower()
         pad = "0x" + "0" * 24 + addr[2:]
         b0 = _block_near(ts / 1000 - half_h * 3600, head, head_ts)

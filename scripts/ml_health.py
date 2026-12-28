@@ -43,6 +43,7 @@ from ml_train import (CACHE_FR, FEATURE_BASE_COLS, build_feature_matrix,
                       validate_live_predictions)
 from analysis.ml_features import FEATURE_NAMES
 from _scoring_data import split_on_gaps, strip_gap_segments
+from portfolio.returns import is_exceptional  # noqa: E402
 
 REPORT_DIR = ROOT / "reports"
 MODEL_PATH = ROOT / "models" / "scoring_model.joblib"
@@ -169,7 +170,7 @@ def db_queries() -> dict:
             """), conn)
             out["hist"] = pd.read_sql(text("""
                 SELECT mode, capital_used, hours, payment_count, earned, fees,
-                       net_earned, reason, closed_at
+                       net_earned, price_pnl, reason, closed_at
                 FROM user_history
                 WHERE closed_at >= '2026-06-17'
             """), conn)
@@ -185,16 +186,20 @@ def db_queries() -> dict:
 
 
 def pnl_table(hist: pd.DataFrame) -> list:
+    """Por modo y mes. `sin suerte` = el neto de las operaciones excepcionales cuenta como 0."""
     rows = []
     hist = hist.copy()
     hist["cap_days"] = hist["capital_used"].clip(lower=0) * hist["hours"].clip(lower=0) / 24
     hist["month"] = pd.to_datetime(hist["closed_at"], utc=True).dt.strftime("%Y-%m")
+    hist["core"] = [0.0 if pd.notna(p) and is_exceptional(p, c) else n
+                    for p, c, n in zip(hist["price_pnl"], hist["capital_used"], hist["net_earned"])]
     for (mode, month), g in hist.groupby(["mode", "month"]):
         cap_days = g["cap_days"].sum()
         apr = g["net_earned"].sum() / cap_days * 365 * 100 if cap_days > 0 else float("nan")
-        rows.append([mode, month, len(g), round(g["net_earned"].sum(), 2),
+        core = g["core"].sum() / cap_days * 365 * 100 if cap_days > 0 else float("nan")
+        rows.append([mode, month, len(g), round(g["net_earned"].sum(), 2), round(g["core"].sum(), 2),
                      round(g["fees"].sum(), 2), round(g["hours"].median() / 24, 1),
-                     f"{100 * (g['net_earned'] > 0).mean():.0f}%", round(apr, 1)])
+                     f"{100 * (g['net_earned'] > 0).mean():.0f}%", round(apr, 1), round(core, 1)])
     return rows
 
 
@@ -389,8 +394,8 @@ def main():
               md_table(list(sa.columns), sa.astype(str).values.tolist()), ""]
     L += ["## 6. PnL realizado (user_history desde 2026-06-17, todos los usuarios)", ""]
     if "hist" in db and not db["hist"].empty:
-        L += [md_table(["mode", "mes", "n", "net USD", "fees USD", "hold med (d)",
-                        "% ganadoras", "APR realizado %"], pnl_table(db["hist"])), ""]
+        L += [md_table(["mode", "mes", "n", "net USD", "net sin suerte", "fees USD", "hold med (d)",
+                        "% ganadoras", "APR realizado %", "APR sin suerte %"], pnl_table(db["hist"])), ""]
         op = db.get("open")
         if op is not None and not op.empty:
             L += [f"Posiciones activas: {len(op)} (capital {op['capital_used'].sum():,.0f}, "

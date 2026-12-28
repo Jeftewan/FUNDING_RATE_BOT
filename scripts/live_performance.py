@@ -23,6 +23,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
+from portfolio.returns import LUCK_PCT, is_exceptional  # noqa: E402
 
 FR_CSV = ROOT / "cache" / "binance" / "fr_binance.csv"
 MIN_CAPITAL = 50.0           # excluye posiciones de prueba
@@ -142,16 +143,20 @@ def main():
 
     # 1. Por mes de cierre
     t["month"] = t["closed"].dt.strftime("%Y-%m")
+    t["net_sin_suerte"] = [0.0 if is_exceptional(p, c) else n for p, c, n in zip(t["price"], t["capital"], t["net"])]
     g = t.groupby("month").apply(lambda x: pd.Series({
         "n": len(x), "capital_dias": (x["capital"] * x["days"]).sum(),
-        "net": x["net"].sum(), "funding": x["funding"].sum(), "price": x["price"].sum(), "fees": x["fees"].sum(),
+        "net": x["net"].sum(), "net_sin_suerte": x["net_sin_suerte"].sum(), "funding": x["funding"].sum(), "price": x["price"].sum(), "fees": x["fees"].sum(),
         "win": (x["net"] > 0).mean() * 100}), include_groups=False).reset_index()
     g["apr_cap"] = g["net"] / g["capital_dias"] * 365 * 100
+    g["apr_sin_suerte"] = g["net_sin_suerte"] / g["capital_dias"] * 365 * 100
     g["funding_apr_cap"] = g["funding"] / g["capital_dias"] * 365 * 100
     g["price_apr_cap"] = g["price"] / g["capital_dias"] * 365 * 100
     g["fees_apr_cap"] = -g["fees"] / g["capital_dias"] * 365 * 100
     L += ["## 1. Por mes de cierre (APR ponderado por capital × días, sobre capital total)", ""]
-    L += md(g, ["month", "n", "net", "funding", "price", "fees", "win", "apr_cap", "funding_apr_cap",
+    L += [f"`_sin_suerte` = el neto de las operaciones con precio ≥ +{LUCK_PCT:.0f} % del capital cuenta como 0.", ""]
+    L += md(g, ["month", "n", "net", "net_sin_suerte", "funding", "price", "fees", "win", "apr_cap",
+                "apr_sin_suerte", "funding_apr_cap",
                 "price_apr_cap", "fees_apr_cap"], {"n": lambda v: f"{int(v)}", "win": lambda v: f"{v:.0f}%"})
 
     # 2. Predicho vs realizado

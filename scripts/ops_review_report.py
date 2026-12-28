@@ -17,6 +17,7 @@ import pandas as pd
 import requests
 
 from ops_review import CACHE, DAY, MANUAL_WALLETS, STABLES, _load, _load_env, _ms, _save, manual_events
+from portfolio.returns import is_exceptional  # ops_review deja la raíz en sys.path
 
 ROOT = Path(__file__).resolve().parent.parent
 REPORT = ROOT / "reports" / f"ops_review_{datetime.now():%Y%m%d}.md"
@@ -317,6 +318,7 @@ def bridge(uid, t_from=None):
     h = hist[(hist.user_id == uid) & (hist.reason != "manual") &
              (hist.closed_at.apply(lambda v: _ms(pd.Timestamp(v)) or 0) >= t0)]
     price_closed = h.price_pnl.fillna(0).sum()
+    luck = sum(p for p, c in zip(h.price_pnl.fillna(0), h.capital_used) if is_exceptional(p, c))
     mfs = db["mfs"]
     unreal = 0.0
     for _, r in p[p.status == "active"].iterrows():
@@ -333,7 +335,7 @@ def bridge(uid, t_from=None):
     days = (time.time() * 1000 - t0) / 86400e3
     k = 30 / days / capital * 100
     return {"uid": uid, "days": days, "capital": capital, "funding": funding, "perp_fee": perp_fee,
-            "price_closed": price_closed, "unreal": unreal,
+            "price_closed": price_closed, "unreal": unreal, "luck": luck,
             "net": funding - perp_fee + price_closed + unreal,
             "m_funding": funding * k, "m_fee": -perp_fee * k, "m_price": (price_closed + unreal) * k,
             "m_net": (funding - perp_fee + price_closed + unreal) * k,
@@ -500,12 +502,14 @@ def write_report(df, q1, jt, hs, br5, br4):
     w("|---|---|---|")
     for name, v in (("Funding (income real)", br5["funding"]), ("Comisiones perp", -br5["perp_fee"]),
                     ("Precio cerrado (ARIA, STAR, CLO)", br5["price_closed"]),
-                    ("Precio a mercado (JCT, TAC)", br5["unreal"]), ("**Neto**", br5["net"])):
+                    ("Precio a mercado (JCT, TAC)", br5["unreal"]), ("**Neto**", br5["net"]),
+                    ("Neto sin el precio de operaciones excepcionales", br5["net"] - br5["luck"])):
         w(f"| {name} | {v:+.2f} | {v * k:+.2f} |")
     w("")
     w(f"Capital promedio {br5['capital']:,.0f} USD, desplegado {br5['deployed'] * 100:.0f} %, {br5['days']:.1f} d "
       f"desde la primera apertura. Referencia slavado (auto, {br4['days']:.0f} d): funding {br4['m_funding']:+.2f}, "
-      f"fees {br4['m_fee']:+.2f}, precio {br4['m_price']:+.2f} → {br4['m_net']:+.2f} %/mes.")
+      f"fees {br4['m_fee']:+.2f}, precio {br4['m_price']:+.2f} → {br4['m_net']:+.2f} %/mes"
+      f"{'' if not br4['luck'] else ' (con ' + format(br4['luck'], '+.0f') + ' USD de suerte)'}.")
     w("")
     w("Causas, en orden:")
     w("")

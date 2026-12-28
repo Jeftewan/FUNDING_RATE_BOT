@@ -101,30 +101,88 @@ def test_monthly_report_splits_funding_by_payment_date(app):
     # Total = net_earned del historial.
     assert oct_["pnl"]["net"] + nov["pnl"]["net"] == pytest.approx(3.5)
     # Sin capital diario → capital desplegado promedio, marcado como estimado.
-    assert oct_["capital"]["estimated"] is True
+    assert oct_["capital"]["start_estimated"] is True and oct_["capital"]["source"] == "deployed"
     assert oct_["capital"]["avg"] == pytest.approx(1000 * 7 / 31, rel=1e-3)
     assert oct_["n_closed"] == 0 and nov["n_closed"] == 1
     assert "2026-10" in available_months(uid)
 
 
-def test_monthly_report_uses_daily_capital(app):
+def _capital_rows(uid, *rows):
     from core import db_models as m
-    from portfolio.reports import monthly_report
-    uid = _seed()
-    for d, cap in (("2026-11-01", 2000), ("2026-11-10", 3000)):
+    for d, cap in rows:
         db.session.add(m.UserCapitalDaily(user_id=uid, date=d, total_capital=cap, source="real"))
     db.session.commit()
+
+
+def test_monthly_report_uses_initial_capital(app):
+    from portfolio.reports import monthly_report
+    uid = _seed()
+    _capital_rows(uid, ("2026-10-31", 1500), ("2026-11-01", 2000), ("2026-11-10", 3000))
     rep = monthly_report(uid, "2026-11", now=_ts(2026, 11, 17))
     # now = 17-nov 00:00 → 16 días: 1–9 nov = 2.000 (sin fila → registro previo), 10–16 = 3.000.
     avg = (9 * 2000 + 7 * 3000) / 16
-    assert rep["capital"]["estimated"] is True and rep["capital"]["filled_days"] == 14
     assert rep["capital"]["avg"] == pytest.approx(avg, rel=1e-4)
-    assert rep["capital"]["start"] == 2000 and rep["capital"]["end"] == 3000
-    assert rep["return_pct"] == pytest.approx(1.5 / avg * 100, abs=1e-3)
-    # Octubre (antes del primer registro) usa el primer registro, marcado como estimado.
-    oct_ = monthly_report(uid, "2026-10", now=_ts(2026, 11, 17))
-    assert oct_["capital"]["avg"] == pytest.approx(2000) and oct_["capital"]["estimated"] is True
+    # Base = cierre del día anterior al 1 (1.500), no el promedio ni el registro del día 1.
+    assert rep["capital"]["start"] == 1500 and rep["capital"]["start_estimated"] is False
+    assert rep["capital"]["end"] == 3000
+    assert rep["return_pct"] == pytest.approx(1.5 / 1500 * 100, abs=1e-3)
+    assert rep["capital_change_unexplained"] == pytest.approx(3000 - 1500 - 1.5)
     assert rep["partial_month"] is True
+    # Octubre (sin registro previo) usa el primero disponible, marcado como estimado y sin aviso.
+    oct_ = monthly_report(uid, "2026-10", now=_ts(2026, 11, 17))
+    assert oct_["capital"]["start"] == 1500 and oct_["capital"]["start_estimated"] is True
+    assert oct_["capital_change_unexplained"] is None
+    # Año = meses encadenados: oct +2.0 y nov +1.5 sobre 1.500.
+    assert rep["ytd"]["net"] == pytest.approx(3.5)
+    assert rep["ytd"]["return_pct"] == pytest.approx(((1 + 2 / 1500) * (1 + 1.5 / 1500) - 1) * 100, abs=1e-3)
+    assert rep["ytd"]["estimated"] is True
+
+
+def test_start_capital_mid_month_and_stale(app):
+    from portfolio.reports import monthly_report
+    uid = _seed()
+    _capital_rows(uid, ("2026-11-04", 800), ("2026-11-16", 805))
+    rep = monthly_report(uid, "2026-11", now=_ts(2026, 11, 17))      # empezó a mitad de mes
+    assert rep["capital"]["start"] == 800 and rep["capital"]["start_estimated"] is True
+    rep = monthly_report(uid, "2026-12", now=_ts(2026, 12, 5))       # último registro de hace 15 días
+    assert rep["capital"]["start"] == 805 and rep["capital"]["start_estimated"] is True
+
+
+@pytest.mark.parametrize("hist_earned,expected", [(505.0, 5.0), (7.0, 7.0)])
+def test_impossible_payment_is_excluded(app, hist_earned, expected):
+    """Posición #3: un cobro de +22,388 sobre 700. No cuenta, incluya o no el historial ese pago."""
+    from core import db_models as m
+    from portfolio.reports import monthly_report
+    uid = _seed()
+    p = m.UserPosition.query.filter_by(user_id=uid).one()
+    p.payments_json = list(p.payments_json) + [{"ts": _ts(2026, 11, 3), "rate": 0.0005, "earned": 500.0}]
+    m.UserHistory.query.filter_by(user_id=uid).one().earned = hist_earned
+    db.session.commit()
+    rep = monthly_report(uid, "2026-11", now=_ts(2026, 11, 17))
+    assert rep["pnl"]["funding"] == pytest.approx(expected - 3.0)    # 3.0 fue en octubre
+    assert rep["excluded"] == [{"symbol": "AAA", "date": "2026-11-03", "usd": 500.0}]
+
+
+def test_manual_adjust_is_kept(app):
+    from core import db_models as m
+    from portfolio.reports import monthly_report
+    uid = _seed()
+    p = m.UserPosition.query.filter_by(user_id=uid).one()
+    p.payments_json = list(p.payments_json) + [{"ts": _ts(2026, 11, 3), "kind": "manual_adjust", "earned": 150.0}]
+    m.UserHistory.query.filter_by(user_id=uid).one().earned = 155.0
+    db.session.commit()
+    rep = monthly_report(uid, "2026-11", now=_ts(2026, 11, 17))
+    assert rep["pnl"]["funding"] == pytest.approx(152.0) and rep["excluded"] == []
+
+
+def test_exceptional_operation_is_flagged(app):
+    from core import db_models as m
+    from portfolio.reports import monthly_report
+    uid = _seed()
+    assert monthly_report(uid, "2026-11", now=_ts(2026, 11, 17))["exceptional"] == []
+    m.UserHistory.query.filter_by(user_id=uid).one().price_pnl = 261.0
+    db.session.commit()
+    assert monthly_report(uid, "2026-11", now=_ts(2026, 11, 17))["exceptional"] == [{"symbol": "AAA", "price": 261.0}]
 
 
 def test_empty_and_future_month(app):

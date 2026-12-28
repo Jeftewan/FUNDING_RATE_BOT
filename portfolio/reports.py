@@ -7,17 +7,25 @@ Atribución por mes (UTC):
   * fees     → la de entrada al mes de apertura; la de salida (fees del historial − entrada) al
     mes de cierre.
   * precio   → PnL de precio realizado (basis + slippage de ambas piernas) al mes de cierre.
-  * capital  → promedio de `user_capital_daily` del mes; sin filas (meses anteriores al
-    registro) → capital promedio desplegado en posiciones (`capital_estimated`).
-Rentabilidad del mes = neto / capital promedio. No incluye lo no realizado de las abiertas
-(va aparte, solo en el mes en curso).
+  * capital  → el INICIAL del mes: último registro de `user_capital_daily` antes del día 1; si no
+    hay, el primero disponible (`start_estimated`); sin ningún registro, el capital promedio
+    desplegado en posiciones.
+Rentabilidad del mes = neto / capital inicial; la del año encadena las mensuales. Los aportes y
+retiros no se registran: si el capital cambió sin explicarse por la ganancia, se avisa
+(`capital_change_unexplained`). No incluye lo no realizado de las abiertas (va aparte, solo en el
+mes en curso).
 """
 import calendar
 from datetime import datetime, timezone
 
+from portfolio.returns import is_exceptional
+
 FUNDING_KINDS = (None, "manual_adjust")
 LINK_TOLERANCE_S = 600
 DAY = 86400.0
+MAX_PAYMENT_PCT = 10.0       # un pago de funding > 10 % del capital es un dato erróneo (posición #3: +22,388 sobre 700)
+UNEXPLAINED_PCT = 5.0        # cambio de capital no explicado por la ganancia que amerita aviso
+START_MAX_AGE_DAYS = 3       # registro previo más viejo que esto → capital inicial estimado
 
 
 def month_bounds(month: str):
@@ -70,10 +78,11 @@ def _link_history(positions, history):
 
 
 def _events(positions, history):
-    """Eventos de PnL [(ts, kind, usd, key)], key = identificador de posición para la tabla."""
+    """(eventos [(ts, kind, usd, key)], links, descartados [(ts, símbolo, usd)]).
+    key = identificador de posición para la tabla; descartados = pagos de funding imposibles."""
     links = _link_history(positions, history)
-    ev = []
-    pay_total = {}
+    ev, dropped = [], []
+    pay_total, bad_total = {}, {}
     for p in positions:
         key = f"p{p.id}"
         tot = 0.0
@@ -83,6 +92,11 @@ def _events(positions, history):
             try:
                 ts, e = float(pay.get("ts") or 0), float(pay.get("earned") or 0)
             except (TypeError, ValueError):
+                continue
+            cap_p = float(p.capital_used or 0)
+            if ts > 0 and pay.get("kind") is None and cap_p > 0 and abs(e) > cap_p * MAX_PAYMENT_PCT / 100:
+                dropped.append((ts, p.symbol, e))
+                bad_total[p.id] = bad_total.get(p.id, 0.0) + e
                 continue
             if ts > 0:
                 ev.append((ts, "funding", e, key))
@@ -104,6 +118,9 @@ def _events(positions, history):
         key = f"p{p.id}" if p is not None else f"h{h.id}"
         if p is not None:
             resid = float(h.earned or 0) - pay_total.get(p.id, 0.0)
+            bad = bad_total.get(p.id, 0.0)
+            if bad and abs(resid - bad) < 0.01:      # el historial aún incluye el pago descartado
+                resid = 0.0
             if abs(resid) > 1e-9:
                 ev.append((hc, "funding", resid, key))
             ev.append((hc, "fees", -(float(h.fees or 0) - _entry_fee(p)), key))
@@ -112,7 +129,7 @@ def _events(positions, history):
             ev.append((hc, "fees", -float(h.fees or 0), key))
         if h.price_pnl is not None:
             ev.append((hc, "price", float(h.price_pnl), key))
-    return ev, links
+    return ev, links, dropped
 
 
 def _deployed_avg(positions, history, links, t0, t1):
@@ -136,31 +153,31 @@ def _deployed_avg(positions, history, links, t0, t1):
     return tot / span
 
 
-def _capital(user_id, positions, history, links, t0, t1):
-    """Capital promedio diario. Día sin registro → registro más cercano (antes; si no, después):
-    el capital total cambia poco y el desplegado lo subestimaría (inflaría la rentabilidad).
-    Sin ningún registro del usuario → capital promedio desplegado. `estimated` si se rellenó."""
-    from core.db_models import UserCapitalDaily
-    rows = (UserCapitalDaily.query.filter(UserCapitalDaily.user_id == user_id)
-            .order_by(UserCapitalDaily.date).all())
+def _capital(rows, positions, history, links, t0, t1):
+    """Capital del período según `rows` (user_capital_daily por fecha). `start` = cierre del día
+    anterior a t0: base de la rentabilidad. `avg` (solo para la utilización) = promedio diario;
+    día sin registro → el más cercano (antes; si no, después): el desplegado lo subestimaría.
+    Sin ningún registro → capital promedio desplegado."""
     deployed = _deployed_avg(positions, history, links, t0, t1)
     if not rows:
-        return {"start": None, "end": None, "avg": round(deployed, 2), "deployed_avg": round(deployed, 2),
-                "estimated": True, "source": "deployed"}
+        return {"start": round(deployed, 2), "end": None, "avg": round(deployed, 2),
+                "deployed_avg": round(deployed, 2), "start_estimated": True, "source": "deployed"}
     known = {r.date: float(r.total_capital or 0) for r in rows}
     dates = sorted(known)
     days = [_day(t0 + i * DAY) for i in range(max(1, int(-(-(t1 - t0) // DAY))))]
-    vals, filled = [], 0
+    before = [x for x in dates if x < days[0]]
+    start = known[before[-1]] if before else known[dates[0]]
+    start_est = not before or before[-1] < _day(t0 - START_MAX_AGE_DAYS * DAY)
+    vals = []
     for d in days:
         if d in known:
             vals.append(known[d])
             continue
-        filled += 1
         prev = [x for x in dates if x < d]
         vals.append(known[prev[-1]] if prev else known[dates[0]])
-    return {"start": round(vals[0], 2), "end": round(vals[-1], 2),
+    return {"start": round(start, 2), "end": round(vals[-1], 2),
             "avg": round(sum(vals) / len(vals), 2), "deployed_avg": round(deployed, 2),
-            "estimated": filled > 0, "filled_days": filled, "days": len(days), "source": rows[-1].source}
+            "start_estimated": start_est, "source": rows[-1].source}
 
 
 def _sum(ev, t0, t1):
@@ -176,7 +193,7 @@ def available_months(user_id: int) -> list:
     from core.db_models import UserHistory, UserPosition
     pos = UserPosition.query.filter_by(user_id=user_id).all()
     hist = UserHistory.query.filter_by(user_id=user_id).all()
-    ev, _ = _events(pos, hist)
+    ev = _events(pos, hist)[0]
     months = {datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m") for ts, *_ in ev}
     months.add(datetime.now(timezone.utc).strftime("%Y-%m"))
     return sorted(months, reverse=True)
@@ -186,7 +203,7 @@ def monthly_report(user_id: int, month: str, now: float = None, outlook: dict = 
                    unrealized: dict = None) -> dict:
     """Informe del mes. `outlook` = {pos_id: net APR % esperado sobre nocional (modelo)};
     `unrealized` = {pos_id: PnL de precio a mercado} de las abiertas (solo mes en curso)."""
-    from core.db_models import User, UserHistory, UserPosition
+    from core.db_models import User, UserCapitalDaily, UserHistory, UserPosition
     now = now or datetime.now(timezone.utc).timestamp()
     t0, t1 = month_bounds(month)
     t_end = min(t1, now)
@@ -194,19 +211,41 @@ def monthly_report(user_id: int, month: str, now: float = None, outlook: dict = 
         raise ValueError("mes futuro")
     positions = UserPosition.query.filter_by(user_id=user_id).all()
     history = UserHistory.query.filter_by(user_id=user_id).all()
-    ev, links = _events(positions, history)
+    cap_rows = (UserCapitalDaily.query.filter(UserCapitalDaily.user_id == user_id)
+                .order_by(UserCapitalDaily.date).all())
+    ev, links, dropped = _events(positions, history)
     hist_by_pos = {p.id: h for h, p in ((h, links.get(h.id)) for h in history) if p is not None}
 
     s = _sum(ev, t0, t1)
-    cap = _capital(user_id, positions, history, links, t0, t_end)
+    cap = _capital(cap_rows, positions, history, links, t0, t_end)
     days = (t_end - t0) / DAY
-    ret = s["net"] / cap["avg"] * 100 if cap["avg"] > 0 else None
 
-    # Acumulado del año (enero → fin del mes) sobre el capital promedio del período.
+    def month_return(ym):
+        """(rentabilidad % sobre el capital inicial, estimada) o None sin actividad ni capital."""
+        a, b = month_bounds(ym)
+        c = _capital(cap_rows, positions, history, links, a, min(b, t_end))
+        if c["start"] <= 0 or not any(a <= ts < b for ts, *_ in ev):
+            return None
+        return _sum(ev, a, b)["net"] / c["start"] * 100, c["start_estimated"]
+
+    ret = s["net"] / cap["start"] * 100 if cap["start"] > 0 else None
+    # Aportes, retiros o ajustes: lo que cambió el capital y no fue ganancia.
+    other = None
+    if cap["source"] == "real" and not cap["start_estimated"]:
+        diff = cap["end"] - cap["start"] - s["net"]
+        if cap["start"] > 0 and abs(diff) > cap["start"] * UNEXPLAINED_PCT / 100:
+            other = round(diff, 2)
+
+    # Acumulado del año: meses de enero al del informe, encadenados.
     y0 = datetime(int(month[:4]), 1, 1, tzinfo=timezone.utc).timestamp()
     ys = _sum(ev, y0, t1)
-    ycap = _capital(user_id, positions, history, links, y0, t_end)
-    ytd = ys["net"] / ycap["avg"] * 100 if ycap["avg"] > 0 else None
+    year = [r for r in (month_return(f"{month[:4]}-{m:02d}") for m in range(1, int(month[5:]) + 1)) if r]
+    ytd = None
+    if year:
+        ytd = 1.0
+        for r, _est in year:
+            ytd *= 1 + r / 100
+        ytd = (ytd - 1) * 100
 
     # Serie diaria (neto realizado por día).
     n_days = int(round((t1 - t0) / DAY))
@@ -276,11 +315,9 @@ def monthly_report(user_id: int, month: str, now: float = None, outlook: dict = 
         y, m = int(month[:4]), int(month[5:]) - i
         while m <= 0:
             y, m = y - 1, m + 12
-        a, b = month_bounds(f"{y:04d}-{m:02d}")
-        n = _sum(ev, a, b)["net"]
-        c = _capital(user_id, positions, history, links, a, b)["avg"]
-        if c > 0 and any(a <= ts < b for ts, *_ in ev):
-            past.append(n / c * 100)
+        r = month_return(f"{y:04d}-{m:02d}")
+        if r:
+            past.append(r[0])
 
     closed_in = [r for r in rows if r["closed"] and r["closed"][:7] == month]
     from core.database import db
@@ -294,9 +331,13 @@ def monthly_report(user_id: int, month: str, now: float = None, outlook: dict = 
         "capital": cap,
         "pnl": {k: round(v, 2) for k, v in s.items()},
         "return_pct": round(ret, 3) if ret is not None else None,
-        "return_ann_pct": round(ret * 365 / days, 2) if ret is not None and days >= 1 else None,
+        "capital_change_unexplained": other,
+        "exceptional": [{"symbol": r["symbol"], "price": r["price"]} for r in rows
+                        if is_exceptional(r["price"], r["capital"])],
+        "excluded": [{"symbol": sym, "date": _day(ts), "usd": round(usd, 2)}
+                     for ts, sym, usd in dropped if y0 <= ts < t1],
         "ytd": {"net": round(ys["net"], 2), "return_pct": round(ytd, 3) if ytd is not None else None,
-                "capital_avg": ycap["avg"], "estimated": ycap["estimated"]},
+                "estimated": any(e for _r, e in year)},
         "utilization_pct": (round(cap["deployed_avg"] / cap["avg"] * 100, 1)
                             if cap["avg"] and cap["source"] != "deployed" else None),
         "positions": rows,
@@ -313,7 +354,8 @@ def monthly_report(user_id: int, month: str, now: float = None, outlook: dict = 
             "positions_with_outlook": exp_n,
             "own_range_pct": ({"min": round(min(past), 2), "median": round(sorted(past)[len(past) // 2], 2),
                                "max": round(max(past), 2), "months": len(past)} if past else None),
-            "reference": "Backtest 12 m (1x, cartera 5 cupos): 1.7–6.7 % mensual, típico ~3 %; "
-                         "mercado 2026 más comprimido.",
+            # reports/gap_study_20261213.md: motor +1.35, trades normales reales +0.50 %/mes desplegado.
+            "reference": "la simulación da cerca de 1.4 % al mes sobre el capital invertido; en la práctica, las "
+                         "operaciones normales han rendido cerca de 0.5 % y algunas caídas fuertes han dejado pérdidas.",
         },
     }

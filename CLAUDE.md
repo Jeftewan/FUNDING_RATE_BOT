@@ -101,6 +101,7 @@ python -c "import ast,sys;[ast.parse(open(f,encoding='utf-8').read()) for f in s
 python -u scripts/profit_study.py [--reuse]     # cartera simulada con el motor
 python scripts/live_performance.py              # real vs predicho
 python scripts/ops_review.py --fetch db --railway && python scripts/ops_review_report.py
+python scripts/position_forensics.py --pos N --railway [--report]   # ¿PnL real?, ¿suerte o estrategia?
 python scripts/settle_position.py --pos N [--with-partials|--fills] --railway [--apply]
 railway ... -p 7dc7767e-983c-45a6-afc0-be5210dee632 -e production -s <servicio>
 ```
