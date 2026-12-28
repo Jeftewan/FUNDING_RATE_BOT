@@ -99,12 +99,19 @@ def _unzip_csv(content: bytes) -> list:
     return rows
 
 
+def _stale(dest: Path, month: str) -> bool:
+    """El archivo se escribió antes de cerrar el mes (bajada parcial de fapi) → hay que pedirlo a vision."""
+    y, m = map(int, month.split("-"))
+    end = datetime(y + m // 12, m % 12 + 1, 1, tzinfo=timezone.utc).timestamp()
+    return dest.stat().st_mtime < end
+
+
 def _fetch_month(sym: str, kind: str, key: str, start: str) -> bool:
     month = _month_of(key)
     if not month or month < start:
         return False
     dest = RAW / kind / sym / f"{month}.csv"
-    if dest.exists():
+    if dest.exists() and not _stale(dest, month):
         return False
     r = _get(f"{VISION}/{key}")
     if r is None:
@@ -155,7 +162,7 @@ def download_vision(symbols: list, start: str, workers: int):
 def download_current_month(start_ms: int):
     """Mes en curso por fapi (aún no publicado en vision) para los perps activos."""
     info = _get(f"{FAPI}/fapi/v1/exchangeInfo").json()
-    live = [s["symbol"] for s in info["symbols"] if s.get("contractType") == "PERPETUAL"
+    live = [s["symbol"] for s in info["symbols"] if s.get("contractType") in ("PERPETUAL", "TRADIFI_PERPETUAL")
             and s.get("status") == "TRADING" and s.get("quoteAsset") == "USDT"]
     spot = _get(f"{SAPI}/api/v3/exchangeInfo", params={"permissions": "SPOT"}).json()
     spot_live = {s["symbol"] for s in spot["symbols"] if s.get("status") == "TRADING"}

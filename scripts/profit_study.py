@@ -43,9 +43,11 @@ from _exec_engine import Pol  # noqa: E402
 from analysis import signals as SIG  # noqa: E402
 
 ROWS = ROOT / "cache" / "binance" / "ml_v2_rows.pkl"
+CAND = ROOT / "cache" / "binance" / "cand_rows.pkl"    # ml_v2: mismas filas sin exigir label (incluye las recientes)
 OUT = ROOT / "cache" / "profit_study.pkl"
 MONTHS = [str(pd.Period("2025-10", "M") + k) for k in range(13)]
 GAS_USD = 0.05            # swap en BSC (≈ 200k gas); conservador
+MTM_TAIL = 240            # min de velas que se reservan para vender al cerrar a mercado
 REB_LAT = 3               # min: swap + depósito BSC → Binance antes de que el margen cuente
 PERP = E.PERP_COST
 REF_USD = 1000.0          # nocional de referencia (10k USD / 5 cupos a 1x)
@@ -68,6 +70,11 @@ class Var:
     cap_days: float = 30      # hold máximo
     tp_floor: float = None    # salida: basis de venta ≥ tp_floor con el funding en el piso (analysis/signals)
     floor_n: int = 1          # pagos liquidados desde la entrada que deben estar en el piso
+    adl_mode: str = "sell"    # tras un ADL: "sell" vende ya | "exit" reabre el short y sale con espera | "hold" sigue
+    adl_lag: int = 2          # min hasta reabrir el short
+    adl_again: bool = False   # el short reabierto sufre un segundo ADL (se sortea fuera, scripts/exit_study.py)
+    mtm: bool = False         # entradas sin salida observada: cerrar a mercado al final de los datos (evita la
+                              # censura que dejaba fuera a las operaciones vivas del último mes)
 
 
 BASE_POL = Pol("P0", gap=15, win_x=1440, a_gap=10)
@@ -170,6 +177,51 @@ def fill_shares(S, t, usd, pol):
     return f1, SIG.fill_share(vals, pol.th_e)
 
 
+def exit_fills(S, start, usd, frac, v, tries=4):
+    """Venta paciente desde `start`: [(vela, costo %, peso)]; hasta `tries` ventanas y la última a mercado."""
+    outs, left, st = [], 1.0, start
+    for attempt in range(tries):
+        out = leg(S, st, "sell", left * frac * usd, v, force=attempt == tries - 1 or not v.pol.wait)
+        if out is None:
+            st += v.pol.win_x
+            continue
+        xf, xn = out
+        outs += [(j, c, left / xn) for j, c in xf]
+        left -= len(xf) * left / xn
+        if left <= 1e-9:
+            break
+        st = max(st + v.pol.win_x, (xf[-1][0] + 1) if xf else 0)
+    if outs and left > 1e-9:
+        outs.append((outs[-1][0], outs[-1][1], left))
+    return outs
+
+
+def after_adl(S, k0, k1, PE, SE, usd, frac, v):
+    """Tras un ADL en [k0, k1): reabre el short a los `adl_lag` min con la misma cantidad y sigue cubierto.
+    (valor por unidad sobre los precios de entrada, vela final, funding del segundo tramo, vela del ADL) o None."""
+    pol = v.pol
+    thr = S.adl_ref(pol.adl_win)[k0:k1] * (1 - pol.adl_drop)
+    td = E._first((S.pl[k0:k1] <= thr) & (thr < PE))
+    j = k0 + td + v.adl_lag
+    if td < 0 or j + 1 >= S.n - 1:
+        return None
+    p_adl, P2 = float(thr[td]), float(S.pc[j]) * (1 - PERP / 100)
+    k = P2 / PE                                               # `protect` normaliza por la entrada: se reescala
+    outs = (exit_fills(S, j + 1, usd, frac, v, tries=2) if v.adl_mode == "exit"      # una espera (48 h) y a mercado
+            else exit_fills(S, max(j + 1, k1), usd, frac, v))
+    if not outs:
+        return None
+    pol2 = replace(pol, adl_fresh=True) if v.adl_again else replace(pol, adl_drop=None)
+    ev = E.protect(S, j + 1, outs[0][0], P2, SE * k, frac * usd * k, pol2, v.lev)
+    if ev:
+        val, end = ev[0], ev[1]
+        fund = (S.G[end] - S.G[j]) / PE
+    else:
+        val = sum(w * (S.sc[i] * (1 - c / 100) / (SE * k) - S.pc[i] * (1 + PERP / 100) / P2) for i, c, w in outs)
+        fund, end = sum(w * (S.G[i] - S.G[j]) for i, _, w in outs) / PE, outs[-1][0]
+    return k - p_adl / PE + k * val, end, fund, k0 + td
+
+
 # ── Ciclo de vida con TP, rebalanceo y gas ─────────────────────────────
 def lifecycle(S, t, usd, v, hold):
     """dict o None (sin precio). Valores en % del nocional objetivo; sin entrada → todo 0."""
@@ -204,22 +256,9 @@ def lifecycle(S, t, usd, v, hold):
                 hit = E._first((S.ex("sell", c_x)[lo:hi] >= v.tp_floor) & floor_mask(S, v.floor_n)[lo:hi])
                 if hit >= 0:
                     start = min(start, lo + hit)
-    outs, left, st = [], 1.0, start
-    for attempt in range(4):
-        out = leg(S, st, "sell", left * frac * usd, v, force=attempt == 3 or not pol.wait)
-        if out is None:
-            st += pol.win_x
-            continue
-        xf, xn = out
-        outs += [(j, c, left / xn) for j, c in xf]
-        left -= len(xf) * left / xn
-        if left <= 1e-9:
-            break
-        st = max(st + pol.win_x, (xf[-1][0] + 1) if xf else 0)
+    outs = exit_fills(S, start, usd, frac, v)
     if not outs:
         return None
-    if left > 1e-9:
-        outs.append((outs[-1][0], outs[-1][1], left))
     k1 = outs[0][0]
 
     # Seguros por segmentos: cada rebalanceo vende la ganancia del spot, la deposita como margen y
@@ -255,7 +294,12 @@ def lifecycle(S, t, usd, v, hold):
                     continue
         ev = E.protect(S, k, k1, PEc, SEc, frac * usd, pol, lev)
         break
-    if ev:
+    redo = after_adl(S, k, k1, PEc, SEc, usd, frac, v) if ev and ev[2] == "D" and v.adl_mode != "sell" else None
+    if redo:
+        val, t_out, f2, t_adl = redo
+        fund += (S.G[t_adl] - Gs) / PEc + f2
+        code, n_out = 6, len(outs)
+    elif ev:
         val, j, case = ev
         fund += (S.G[j] - Gs) / PEc
         code = {"A": 2, "B": 3, "AB": 4, "D": 5}[case]
@@ -278,7 +322,7 @@ def candidates():
     import joblib
     from analysis.ml_features import FEATURE_NAMES
     syms = E.cached_symbols()
-    df = pd.read_pickle(ROWS)
+    df = pd.read_pickle(CAND if CAND.exists() else ROWS)
     df = df[df["symbol"].isin(syms.keys()) & (df["alpha"] == 1)].copy()
     bundle = joblib.load(ROOT / "models" / "scoring_model.joblib")
     df["p_prod"] = bundle["model"].predict(df[FEATURE_NAMES].to_numpy())
@@ -300,7 +344,7 @@ def work(job):
     rows = []
     for c in cand.itertuples():
         t = int(np.searchsorted(S.ts, int(c.funding_ts)))
-        if t < 10080 or t >= S.n - tail:
+        if t < 10080 or t >= S.n - (tail if not all(v.mtm for v in vs) else MTM_TAIL + 1440):
             continue
         daily = S.pc[t - 10080:t + 1:1440]
         vol7 = float(np.std(np.diff(np.log(daily)))) * 100 if len(daily) > 3 else np.nan
@@ -313,11 +357,15 @@ def work(job):
             key = (v.k_neg, v.min_days, v.cap_days)
             if (t, key) not in holds:
                 holds[(t, key)] = exit_minutes(S, t, *key)
-            hold = holds[(t, key)]
-            if hold is None or t + hold >= S.n - tail:
+            hold, cens, short = holds[(t, key)], False, False
+            if v.mtm:
+                cens = hold is None or t + hold >= S.n - MTM_TAIL
+                hold = S.n - MTM_TAIL - t if cens else hold
+                short = t + hold >= S.n - tail               # sin 8 d de velas detrás: vender sin espera larga
+            if hold is None or (not v.mtm and t + hold >= S.n - tail):
                 continue
             for usd in (sizes(v) if callable(sizes) else sizes):
-                r = lifecycle(S, t, usd, v, hold)
+                r = lifecycle(S, t, usd, replace(v, pol=replace(v.pol, win_x=30)) if short else v, hold)
                 if r is None:
                     continue
                 if (t, usd) not in fills:
@@ -325,7 +373,7 @@ def work(job):
                 f1m, fh = fills[(t, usd)]
                 out.append({"sym": sym, "vi": vi, "usd": usd, "t_ms": int(S.ts[t]), "p_prod": pp,
                             "fill1m": f1m, "fillh": fh,
-                            "daily": dr, "vol7": vol7, "rng24": rng24,
+                            "daily": dr, "vol7": vol7, "rng24": rng24, "cens": cens,
                             "in_ms": int(S.ts[r["t_in"]]), "out_ms": int(S.ts[min(r["t_out"], S.n - 1)]),
                             "a": S.a, "b": S.b, **{k: r[k] for k in ("net", "entry", "exit", "fund", "frac",
                                                                         "case", "reb", "gas")}})

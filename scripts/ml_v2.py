@@ -4,7 +4,7 @@
 Motivo (reports/attribution_20261025.md): el dataset de ml_binance.py solo marca
 elegibles los pares con spot CEX, pero los trades rentables son tokens con spot
 solo en Binance Alpha. Este script re-entrena y valida sobre el universo que se
-opera de verdad, con el label de la política vigente (salir tras dos pagos ≤ 0,
+opera de verdad, con el label de la política vigente (salir al 3.er pago ≤ 0,
 tope 30 d) y la fee real de cada venue.
 
 Cabezas (HistGB, sklearn pinneado):
@@ -32,18 +32,20 @@ import attribution_study as att  # noqa: E402
 from analysis.ml_features import FEATURE_NAMES  # noqa: E402
 
 ROWS_CACHE = ROOT / "cache" / "binance" / "ml_v2_rows.pkl"
+CAND_CACHE = ROOT / "cache" / "binance" / "cand_rows.pkl"   # las mismas filas SIN exigir label (entradas recientes)
+CAND_FROM = "2025-09-01"
 FEE_CEX = mb.FEE
 FEE_ALPHA = 0.0041          # mediana real fees/nocional de los trades Binance (todos Alpha)
 MAX_HOLD_DAYS = 30
-NEG_NEEDED = 2              # = CLOSE_SUGGESTED
+NEG_NEEDED = 3              # = CLOSE_SUGGESTED (3.er settlement sin cobrar, desde 2026-11-17; antes 2)
 EXTRA = ["alpha", "regime_median_daily", "regime_frac_premium"]
 WINDOWS = {"all": None, "12m": 365, "6m": 182, "3m": 91}
 RECENCY_HALF_LIFE_D = 90    # variante _rw: peso 0.5 cada 90 d (régimen reciente pesa más)
 
 
 # ── Label H30 vectorizado ───────────────────────────────────────────────────
-def h30_labels(fr: pd.DataFrame) -> pd.DataFrame:
-    """Para cada liquidación i: funding acumulado de i+1 hasta la salida (segundo pago
+def h30_labels(fr: pd.DataFrame, k: int = NEG_NEEDED) -> pd.DataFrame:
+    """Para cada liquidación i: funding acumulado de i+1 hasta la salida (k-ésimo pago
     seguido ≤ 0, tope 30 d) y días de hold. NaN si la serie termina antes."""
     out = []
     for sym, g in fr.groupby("symbol"):
@@ -53,15 +55,14 @@ def h30_labels(fr: pd.DataFrame) -> pd.DataFrame:
         n = len(r)
         cs = np.concatenate([[0.0], np.cumsum(r)])               # cs[k] = Σ r[0..k-1]
         neg = r <= 0
-        pair_end = np.zeros(n, bool)
-        pair_end[1:] = neg[1:] & neg[:-1]
-        # next_pair[k] = menor m ≥ k con pair_end[m]; n si no hay
+        pair_end = np.convolve(neg.astype(int), np.ones(k, int), "full")[:n] >= k   # k pagos ≤ 0 terminando en m
+        # next_pair[j] = menor m ≥ j con pair_end[m]; n si no hay
         idx = np.where(pair_end, np.arange(n), n)
         next_pair = np.minimum.accumulate(idx[::-1])[::-1]
         i = np.arange(n)
         max_int = np.rint(MAX_HOLD_DAYS * 24 / ih).astype(int)
-        first = np.minimum(i + 2, n - 1)
-        exit_pair = np.where(i + 2 <= n - 1, next_pair[first], n)
+        first = np.minimum(i + k, n - 1)
+        exit_pair = np.where(i + k <= n - 1, next_pair[first], n)
         exit_ = np.minimum(exit_pair, i + max_int)
         ok = exit_ <= n - 1
         e = np.where(ok, exit_, 0)
@@ -95,6 +96,7 @@ def build(refresh: bool) -> pd.DataFrame:
     df = df[df["eligible"] | ((df["alpha"] == 1) & base_ok)].copy()
     fr = pd.read_csv(mb.DATA, usecols=["symbol", "rate", "interval_hours", "funding_ts"])
     df = df.merge(h30_labels(fr), on=["symbol", "funding_ts"], how="left")
+    df[df["t"] >= pd.Timestamp(CAND_FROM, tz="UTC")].to_pickle(CAND_CACHE)
     df = df.dropna(subset=["fund_H30"])
     df["net_frac"] = df["fund_H30"] - np.where(df["alpha"] == 1, FEE_ALPHA, FEE_CEX)
     df["hold_days"] = df["hold_H30"]
@@ -139,7 +141,8 @@ VARIANTS = {   # nombre: (cabeza, ventana, columnas); sufijo _rw = peso por rece
 
 
 def train_slice(df, end, window):
-    tr = df[df["t"] < end - timedelta(days=mb.PURGE_DAYS + 1)]
+    # El label mira hasta MAX_HOLD_DAYS adelante: solo filas cuya salida ya ocurrió antes de `end`.
+    tr = df[df["t"] + pd.to_timedelta(df["hold_days"], unit="D") < end - timedelta(days=1)]
     if WINDOWS[window]:
         tr = tr[tr["t"] >= end - timedelta(days=WINDOWS[window])]
     return tr
@@ -231,7 +234,7 @@ def main():
     L = [f"# Modelo v2 — universo CEX ∪ Alpha, label H30 — {today}", "",
          f"Filas con label: {len(df):,} ({int(df['alpha'].sum()):,} Alpha), {df['t'].min():%Y-%m-%d} → "
          f"{t_max:%Y-%m-%d}. Walk-forward mensual {folds[0][0]:%Y-%m} → {holdout_start:%Y-%m-%d} "
-         f"(purga {mb.PURGE_DAYS + 1} d), hold-out intocado desde {holdout_start:%Y-%m-%d}. Fee CEX "
+         f"(solo labels ya cerrados al entrenar), hold-out intocado desde {holdout_start:%Y-%m-%d}. Fee CEX "
          f"{FEE_CEX * 100:.2f} %, Alpha {FEE_ALPHA * 100:.2f} %. Cartera 5 slots, 5.200 USD, 1x, salida H30.",
          "", "Variantes probadas: " + ", ".join(VARIANTS) + ", E×P (registro completo para el sesgo de selección).",
          "", "## Walk-forward (12 meses) y hold-out (30 d)", "",

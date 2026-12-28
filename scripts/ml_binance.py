@@ -69,14 +69,11 @@ REGIME = ["regime_median_daily", "regime_frac_premium"]
 
 
 # ── Features + labels ────────────────────────────────────────────────────────
-def build_rows(fr: pd.DataFrame) -> pd.DataFrame:
-    fr = fr.sort_values(["symbol", "funding_ts"])
+def _pair_rows(job) -> list:
+    """Filas features+label de un par (job = (símbolo, df de sus liquidaciones))."""
+    sym, g = job
     rows = []
-    groups = fr.groupby(["symbol", "exchange"])
-    t0 = time.time()
-    for k, ((sym, ex), g) in enumerate(groups, 1):
-        if k % 100 == 0:
-            print(f"  {k}/{len(groups)} pares ({time.time() - t0:.0f}s)", flush=True)
+    if len(g):
         rates = g["rate"].to_numpy(float)
         ihs = g["interval_hours"].to_numpy(float)
         vols = g["volume_24h"].to_numpy(float)
@@ -103,9 +100,8 @@ def build_rows(fr: pd.DataFrame) -> pd.DataFrame:
                 if r <= 0:
                     exited = True
                     break
-            if not exited and held < max_int:
-                continue                      # label incompleto (fin de la serie)
-            net = cumul - FEE
+            closed = exited or held >= max_int    # si no, la serie termina antes: features sí, label NaN
+            net = cumul - FEE if closed else np.nan
             # Oráculo (label del modelo vigente): sale ANTES del primer ≤ 0.
             o_cum, o_n = 0.0, 0
             for j in range(1, max_int + 1):
@@ -116,6 +112,8 @@ def build_rows(fr: pd.DataFrame) -> pd.DataFrame:
             o_days = o_n * ih / 24
             oracle = max(-100.0, min(400.0, (o_cum - FEE) / max(o_days, 1 / ppd) * 365 * 100)) \
                 if o_n else -100.0
+            if not closed:
+                oracle = np.nan
             params = {"cv": ws["cv"], "min_ratio": ws["min_ratio"], "streak": ws["streak"],
                       "pct": ws["pct"], "volume": vols[i], "settlement_avg": ws["settlement_avg"],
                       "payments_per_day": ppd, "current_rate": cur}
@@ -129,6 +127,22 @@ def build_rows(fr: pd.DataFrame) -> pd.DataFrame:
             rows.append([sym, ts[i], ih, cur * ppd, vols[i], spot[i], eligible, heur, net,
                          held * ih / 24, net / HORIZON_DAYS * 365 * 100, oracle,
                          ws["settlement_avg"], *vec])
+    return rows
+
+
+def build_rows(fr: pd.DataFrame, workers: int = 8) -> pd.DataFrame:
+    from concurrent.futures import ProcessPoolExecutor
+    fr = fr.sort_values(["symbol", "funding_ts"])
+    jobs = [(sym, g) for (sym, _), g in fr.groupby(["symbol", "exchange"])]
+    t0, rows = time.time(), []
+    if len(jobs) < 20:
+        for j in jobs:
+            rows += _pair_rows(j)
+    else:
+        with ProcessPoolExecutor(workers) as ex:
+            for r in ex.map(_pair_rows, jobs, chunksize=8):
+                rows += r
+    print(f"  features de {len(jobs)} pares ({time.time() - t0:.0f}s)", flush=True)
     cols = ["symbol", "funding_ts", "ih", "daily_rate", "volume", "has_spot", "eligible", "heur",
             "net_frac", "hold_days", "y_real14", "y_oracle", "w_sa", *FEATURE_NAMES]
     df = pd.DataFrame(rows, columns=cols)
@@ -248,6 +262,7 @@ def main():
               f"{fr['captured_at'].min():%Y-%m-%d} → {fr['captured_at'].max():%Y-%m-%d}", flush=True)
         df = build_rows(fr)
         df.to_pickle(FEAT_CACHE)
+    df = df[df["net_frac"].notna()]                  # las filas recientes sin label solo sirven de candidatas
     df = dedupe_columns(df)
     elig = df[df["eligible"]]
     print(f"filas con label: {len(df):,} | elegibles en prod: {len(elig):,}", flush=True)

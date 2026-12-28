@@ -30,7 +30,7 @@ import requests
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-from binance_dataset import OUT_CSV, VISION, _get  # noqa: E402
+from binance_dataset import OUT_CSV, VISION, _get, _stale  # noqa: E402
 
 KL_DIR = ROOT / "cache" / "binance" / "klines1m"
 COST_CSV = ROOT / "cache" / "binance" / "alpha_cost.csv"
@@ -81,7 +81,7 @@ def _alpha_month(alpha_id: str, month: str) -> np.ndarray:
 def month_bars(sym: str, kind: str, month: str, ids: dict = None):
     """Velas 1m [ts, o, h, l, c] de un mes completo, cacheadas en .npz. None si no hay."""
     path = KL_DIR / kind / f"{sym}-{month}.npz"
-    if path.exists():
+    if path.exists() and not (ids is not None and _stale(path, month)):
         a = np.load(path)["a"]
         return a if a.size else None
     if ids is None:
@@ -228,6 +228,7 @@ class Pol:
     # sin pausas (`_falling_naked` de prod). None = sin ADL (motor v1).
     adl_drop: float = None
     adl_win: int = 240
+    adl_fresh: bool = False   # referencia solo desde k0 (short recién reabierto): mide el desplome que sigue
 
 
 def _first(mask) -> int:
@@ -365,7 +366,10 @@ def protect(S, k0, k1, PE, SE, usd, pol, lev, sl_slip=SL_SLIP, naked_extra=0.0):
     tl = _first(S.sh[k0:k1] >= lim * (1 + LO_EDGE)) if lim else -1
     td = -1
     if pol.adl_drop is not None:
-        thr = S.adl_ref(pol.adl_win)[k0:k1] * (1 - pol.adl_drop)
+        ref = S.adl_ref(pol.adl_win)[k0:k1]
+        if pol.adl_fresh:
+            ref = np.minimum(ref, np.maximum.accumulate(np.r_[PE, S.ph[k0:k1 - 1]]))
+        thr = ref * (1 - pol.adl_drop)
         td = _first((S.pl[k0:k1] <= thr) & (thr < PE))
     end = S.n - 1
     if td >= 0 and all(x < 0 or td < x for x in (tp, tl)):   # D: ADL en el desplome

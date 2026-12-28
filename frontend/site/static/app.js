@@ -237,7 +237,8 @@ function sortAndFilter(opps) {
   const fieldMap = {
     // Ordena por Net APR predicho (número principal mostrado); fallback al score
     // calibrado solo cuando no hay predicción del modelo.
-    netapr: o => (o.model_prediction != null ? o.model_prediction : (o.score || 0)),
+    // Con riesgo de desplome medido, el descontado.
+    netapr: o => (o.net_apr_risk != null ? o.net_apr_risk : o.model_prediction != null ? o.model_prediction : (o.score || 0)),
     // Consenso del panel de analistas (1–10); sin consenso → confianza del tier.
     conf: o => (o.consensus != null ? o.consensus * 100 : o.confidence != null ? o.confidence * 100 - (o.rel_width || 0) / 1000 - 1000 : -2000),
     apr: o => o.apr || 0,
@@ -261,7 +262,7 @@ let _isFirstRender = true;
 function oppHash(data) {
   // Hash based on opportunity IDs + scores + scan_count (ignoring mins_to_next which changes every tick)
   const opps = data.opportunities || [];
-  const key = opps.map(o => o._id + ':' + (o.model_prediction != null ? o.model_prediction.toFixed(1) : (o.score||0)) + ':' + (o.apr||0).toFixed(1)).join('|');
+  const key = opps.map(o => o._id + ':' + (o.model_prediction != null ? o.model_prediction.toFixed(1) : (o.score||0)) + ':' + (o.net_apr_risk != null ? o.net_apr_risk.toFixed(0) : '') + ':' + (o.apr||0).toFixed(1)).join('|');
   return key + '#' + (data.scan_count || 0) + '#' + opps.length;
 }
 
@@ -895,6 +896,10 @@ function renderOpps(data) {
     const confChip = consChip || (hasConf
       ? `<span class="conf-chip ${o.confidence_tier === 'alta' ? 'conf-high' : 'conf-low'}" title="Confianza ${o.confidence_tier}: en el backtest, ${Math.round(o.confidence * 100)} % de las entradas de este tier rindieron ≥ 5 % APR neto. Capital sugerido ×${o.size_mult}">Conf. ${o.confidence_tier} · ${Math.round(o.confidence * 100)}%</span>`
       : '');
+    // Riesgo de desplome (analysis/tail_risk): solo Alpha; ordena por el APR ya descontado.
+    const riskChip = o.net_apr_risk != null
+      ? `<span class="conf-chip ${o.net_apr_risk > 0 ? 'conf-high' : 'conf-neg'}" title="Probabilidad de una caída ≥ 30 % en 4 h durante los próximos 7 días: ${(o.crash_prob * 100).toFixed(1)} %. Si pasa, Binance puede cerrar el short y dejar el spot sin cobertura. APR neto tras descontar esa pérdida esperada: ${o.net_apr_risk.toFixed(1)} %. El orden usa este valor.">Desplome ${(o.crash_prob * 100).toFixed(0)}% · ${o.net_apr_risk.toFixed(0)}% neto</span>`
+      : o.risk_missing ? '<span class="conf-chip conf-low" title="No se pudieron leer las velas para medir el riesgo de desplome: el APR no está descontado.">Riesgo sin medir</span>' : '';
     const rangeTip = 'Rango probable (p10–p90) del APR neto realizado. La tasa suele caer a la mitad tras entrar.';
 
     const isExc = o.is_exceptional;
@@ -914,6 +919,7 @@ function renderOpps(data) {
           <span class="opp-badge ${grade}">${grade}</span>
           <span class="opp-score" title="${o.model_prediction != null ? 'APR neto esperado (modelo ML, descuenta fees)' : 'APR bruto (el modelo no predijo)'}">${netApr.toFixed(1)}%</span>
           ${confChip}
+          ${riskChip}
         </div>
       </div>
 
@@ -958,6 +964,7 @@ function renderOpps(data) {
       long_exchange: o.long_exchange, short_exchange: o.short_exchange,
       has_spot: o.has_spot, spot_venue: o.spot_venue,
       confidence: o.confidence, confidence_tier: o.confidence_tier, size_mult: o.size_mult,
+      crash_prob: o.crash_prob, net_apr_risk: o.net_apr_risk, risk_missing: o.risk_missing,
       consensus: o.consensus, consensus_label: o.consensus_label,
     };
   });
@@ -1420,6 +1427,10 @@ function showExecConfirm(kind, meta) {
   const sizeNote = kind === 'open' && meta.size_mult && meta.size_mult !== 1
     ? `<div class="exec-note">${meta.consensus != null ? `Consenso <strong>${meta.consensus.toFixed(1)}</strong> (${meta.consensus_label})` : `Confianza <strong>${meta.confidence_tier}</strong> (${Math.round((meta.confidence || 0) * 100)} %)`}: capital sugerido <strong>$${Math.round(meta.capital * meta.size_mult)}</strong> (×${meta.size_mult}). La decisión es tuya.</div>`
     : '';
+  const riskNote = kind !== 'open' ? ''
+    : meta.net_apr_risk != null && meta.net_apr_risk <= 0
+      ? `<div class="exec-note exec-warn">Riesgo de desplome alto: ${(meta.crash_prob * 100).toFixed(0)} % en 7 días. Descontada la pérdida esperada, el APR neto queda en <strong>${meta.net_apr_risk.toFixed(0)} %</strong>. No se recomienda entrar.</div>`
+      : meta.risk_missing ? '<div class="exec-note">Riesgo de desplome sin medir: faltan velas de este token.</div>' : '';
 
   return new Promise(resolve => {
     const overlay = document.createElement('div');
@@ -1430,6 +1441,7 @@ function showExecConfirm(kind, meta) {
         <div class="exec-sub">${head}</div>
         <ul class="exec-legs">${legsHtml}</ul>
         ${sizeNote}
+        ${riskNote}
         ${meta.early_close ? `<div class="exec-note exec-warn">${meta.early_close}</div>` : ''}
         ${isBsc ? `<div class="exec-note">On-chain: espera a que el basis ejecutable al tamaño del tramo sea favorable (hasta 6 h para abrir y basis ≥ 0 hasta 48 h para cerrar) y ejecuta por tramos de swap + short pareados cada 15 min, para que el pool se re-arbitre. «Ejecutar ya» en el progreso corta la espera.</div>` : ''}
         ${isCross || isBsc ? '' : `

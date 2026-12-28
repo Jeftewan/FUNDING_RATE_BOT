@@ -38,6 +38,8 @@ def load_shown() -> pd.DataFrame:
 
 
 def main():
+    from dotenv import load_dotenv
+    load_dotenv(ROOT / ".env")
     sys.stdout.reconfigure(encoding="utf-8")
     s = load_shown()
     if s.empty:

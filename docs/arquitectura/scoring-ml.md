@@ -165,6 +165,14 @@ se cambia de versión al re-entrenar.
 - Sin auto-trading nuevo: el modelo solo cambia el **ranking/score** mostrado;
   ejecutar órdenes sigue siendo decisión del usuario.
 
+## Riesgo de desplome (`analysis/tail_risk.py`, encendido por defecto)
+
+Se apaga con `TAIL_PENALTY=0`. En tokens Alpha con predicción > 0, score = calibración de `model_prediction − 457,6·P`. P es la
+probabilidad de una caída ≥ 30 % en 4 h en los próximos 7 días. Coeficientes en `models/tail_risk.json`
+(`tail_hazard_study.py --panel` y luego `--export`). `model_prediction` no cambia: lo usan el consenso y la validación en vivo.
+Velas de 1 h del perp, una consulta por token y hora; si faltan, no descuenta y marca `risk_missing`. La interfaz ordena por el
+APR descontado y avisa al abrir si es ≤ 0; no bloquea. Paridad con el estudio: `tests/test_tail_risk.py`.
+
 ## Evaluación y re-optimización del scoring (local, manual)
 
 El scoring se revisa periódicamente porque los pesos óptimos cambian con el
