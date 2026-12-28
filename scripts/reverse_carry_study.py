@@ -5,6 +5,8 @@ Pre-registro: reports/prereg_extremes_20261213.md (sección D3, commit previo).
 
     python -u scripts/reverse_carry_study.py --fetch   # tasas de margin (pública) + velas 1h spot/perp
     python -u scripts/reverse_carry_study.py           # → reports/reverse_carry_study_YYYYMMDD.md
+    python -u scripts/reverse_carry_study.py --hist-fetch | --hist     # con la tasa histórica (prereg 2026-12-28 §4)
+    python -u scripts/reverse_carry_study.py --inventory               # foto del préstamo disponible en las señales de hoy
 """
 import argparse
 import json
@@ -115,11 +117,154 @@ def portfolio(t: pd.DataFrame, capital=10_000.0):
     return mon, len(p)
 
 
+# ── Tasa histórica (2026-12-28) ─────────────────────────────────────────
+HIST_URL = "https://www.binance.com/bapi/margin/v1/public/margin/vip/spec/history-interest-rate"
+INV_URL = "https://www.binance.com/bapi/margin/v1/public/margin/marketStats/available-inventory"
+HIST = ROOT / "cache" / "extremes" / "margin_hist.pkl"          # {(activo, ventana de 30 d): [(ts, %/día)]}
+INV_CSV = ROOT / "cache" / "extremes" / "margin_inventory.csv"
+WIN = 30 * 86_400_000
+
+
+def hist_trades():
+    fr = pd.read_csv(OUT_CSV, usecols=["symbol", "rate", "funding_ts", "has_spot"])
+    fr = fr[fr.funding_ts >= pd.Timestamp("2024-01-01").value // 1_000_000]
+    fr = fr[fr.symbol.isin(fr.symbol[fr.has_spot == 1].unique())]
+    return trades(fr, dict.fromkeys(fr.symbol.unique(), 0.0)), int(fr.funding_ts.max())
+
+
+def hist_fetch():
+    import pickle
+    import time
+    import _bars as B
+    t, now = hist_trades()
+    have = pickle.loads(HIST.read_bytes()) if HIST.exists() else {}
+    need = sorted({(r.symbol, w) for r in t.itertuples() for w in range(r.entry_ms // WIN, r.exit_ms // WIN + 1)})
+    todo = [k for k in need if k not in have or (k[1] + 1) * WIN > now]
+    print(f"{len(t)} operaciones, {t.symbol.nunique()} activos, {len(todo)} ventanas de tasa por bajar", flush=True)
+    ses = requests.Session()
+    ses.headers["User-Agent"] = "Mozilla/5.0"
+
+    def one(k):
+        for i in range(4):
+            try:
+                r = ses.get(HIST_URL, timeout=30, params={"asset": k[0], "vipLevel": 0, "size": 1000, "startTime": k[1] * WIN,
+                                                          "endTime": min((k[1] + 1) * WIN - 1, now)})
+                if r.status_code == 200 and r.json().get("code") == "000000":
+                    return k, sorted((int(x["timestamp"]), float(x["dailyInterestRate"]) * 100) for x in r.json()["data"] or [])
+            except (requests.RequestException, ValueError):
+                pass
+            time.sleep(3 * (i + 1))
+        return k, None
+    with ThreadPoolExecutor(6) as ex:
+        for n, (k, v) in enumerate(ex.map(one, todo), 1):
+            if v is not None:
+                have[k] = v
+            if n % 500 == 0:
+                print(f"  tasas {n}/{len(todo)}", flush=True)
+                HIST.write_bytes(pickle.dumps(have))
+    HIST.write_bytes(pickle.dumps(have))
+    print(f"tasas: {len(have)} ventanas, {sum(k not in have for k in need)} sin respuesta", flush=True)
+    B.fetch_all([f"{s}USDT" for s in sorted(t.symbol.unique())], "spot", "2024-01", set(f"{s}USDT" for s in t.symbol.unique()), 8)
+
+
+def interest(series, t0, t1):
+    """% pagado entre t0 y t1 con la tasa vigente en cada momento; NaN si no había tasa publicada al entrar."""
+    if not series:
+        return np.nan
+    ts, r = np.array([x[0] for x in series], float), np.array([x[1] for x in series])
+    k = np.searchsorted(ts, t0, "right") - 1
+    if k < 0:
+        if ts[0] - t0 > 86_400_000:
+            return np.nan
+        k = 0
+    edges = np.r_[t0, ts[k + 1:][ts[k + 1:] < t1], t1]
+    return float((np.diff(edges) * r[k:k + len(edges) - 1]).sum() / 86_400_000)
+
+
+def hist_study():
+    import pickle
+    import _bars as B
+    import _study as ST
+    t, now = hist_trades()
+    have = pickle.loads(HIST.read_bytes())
+    total = len(t)
+    t["interest"] = [interest(sum((have.get((r.symbol, w)) or [] for w in range(r.entry_ms // WIN - 1, r.exit_ms // WIN + 1)), []),
+                              r.entry_ms, r.exit_ms) for r in t.itertuples()]
+    t = t.dropna(subset=["interest"])
+    with_rate = len(t)
+    parts = []
+    for s, g in t.groupby("symbol"):
+        P, S = B.load(f"{s}USDT", "perp"), B.load(f"{s}USDT", "spot")
+        if P is None or S is None:
+            continue
+        px = {}
+        for n, a in (("p", P), ("s", S)):
+            for e in ("entry_ms", "exit_ms"):
+                i = np.searchsorted(a[:, 0], g[e].to_numpy(), "right") - 1        # precio de apertura de la hora de la decisión
+                ok = (i >= 0) & (g[e].to_numpy() - a[np.maximum(i, 0), 0] <= 3 * B.H)
+                px[n + e] = np.where(ok, a[np.maximum(i, 0), 1], np.nan)
+        parts.append(g.assign(basis=((px["pexit_ms"] / px["pentry_ms"]) - (px["sexit_ms"] / px["sentry_ms"])) * 100))
+    t = pd.concat(parts).dropna(subset=["basis"])
+    t["net"] = t.received - t.interest - FEES + t.basis
+    t["q"] = pd.to_datetime(t.entry_ms, unit="ms").dt.to_period("Q").astype(str)
+    d = t.rename(columns={"symbol": "sym", "entry_ms": "t_ms", "exit_ms": "out_ms"}).assign(prio=0.0)
+    r = ST.simulate(d, "prio")
+    ci = ST.boot_ci(r["weekly"])
+    qs = ST.quarters(r["daily"])
+    Q = r["daily"][r["daily"].index >= ST.Q0 // ST.DAY]
+    qm = float(Q.sum() / max(1, len(Q)) * 30)
+    lo, hi = block_ci(t, "net")
+    ok = r["month"] > 0 and ci[0] > 0 and (qs > 0).mean() >= 0.75 and qm > 0
+    comp = t[["received", "interest", "basis", "net", "days"]].describe().loc[["mean", "50%", "min"]].reset_index(names="")
+    today = datetime.now(timezone.utc).strftime("%Y%m%d")
+    L = [f"# Carry inverso con tasas históricas — {today}", "", "Pre-registro: `reports/prereg_estrategias_20261228.md` §4. "
+         f"Señales: {total}; con tasa publicada al entrar: {with_rate}; con precio de ambas piernas: {len(t)}.", "",
+         "## Componentes por operación (% del nocional)", ST.md(comp, 3), "",
+         f"Media neta por operación, IC 95 % por bloques: [{lo:.3f}; {hi:.3f}] %.", "",
+         "## Cartera (5 cupos, 1x, 28 arranques)", "",
+         f"%/mes {r['month']:+.2f}, IC 95 % [{ci[0]:+.2f}; {ci[1]:+.2f}]; caída {r['dd']:.1f} %; peor 1 % {r['es1']:.1f} %; "
+         f"desde 2026-10-01: {qm:+.2f} %/mes.", "",
+         ST.md(pd.DataFrame({"trimestre": qs.index.astype(str), "%/mes": qs.to_numpy()})), ""]
+    if INV_CSV.exists():
+        i = pd.read_csv(INV_CSV).groupby("ts").agg(señales=("usd", "size"), con_prestamo=("usd", lambda x: int((x >= 1000).sum())))
+        L += ["## Préstamo disponible en las señales (≥ 1.000 USD, foto en vivo)", ST.md(i.reset_index()), ""]
+    L += [f"**Veredicto: {'pasa' if ok else 'no pasa'}** la parte histórica del gate.", ""]
+    (ROOT / "reports" / f"reverse_carry_hist_{today}.md").write_text("\n".join(L), encoding="utf-8")
+    pd.to_pickle(r["daily"] / 100, ROOT / "cache" / "reverse_daily.pkl")
+    print("\n".join(L))
+
+
+def inventory():
+    """Señales vigentes (3 últimos pagos ≤ −0,01 %) y USD que se podrían pedir prestados ahora mismo."""
+    d = requests.get(INV_URL, timeout=30, headers={"User-Agent": "Mozilla/5.0"}).json()["data"]
+    mark = {x["symbol"]: float(x["markPrice"]) for x in
+            requests.get("https://fapi.binance.com/fapi/v1/premiumIndex", timeout=30).json()}
+    fr = pd.read_csv(OUT_CSV, usecols=["symbol", "rate", "funding_ts", "has_spot"])
+    fr = fr[(fr.funding_ts >= fr.funding_ts.max() - 2 * 86_400_000)].sort_values("funding_ts")
+    rows = []
+    for s, g in fr.groupby("symbol"):
+        if g.has_spot.iloc[-1] == 1 and len(g) >= 3 and (g.rate.iloc[-3:] <= NEG).all():
+            q = d["assets"].get(s)
+            rows.append({"ts": int(d["updateTime"]), "symbol": s, "marginable": q is not None,
+                         "usd": (q or 0.0) * mark.get(f"{s}USDT", 0.0), "rate": g.rate.iloc[-1]})
+    x = pd.DataFrame(rows)
+    x.to_csv(INV_CSV, mode="a", header=not INV_CSV.exists(), index=False)
+    print(f"señales {len(x)}, con margin {x.marginable.sum()}, con ≥ 1.000 USD {(x.usd >= 1000).sum()}")
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--fetch", action="store_true")
+    for k in ("--hist-fetch", "--hist", "--inventory"):
+        ap.add_argument(k, action="store_true")
     a = ap.parse_args()
+    if a.hist_fetch:
+        return hist_fetch()
+    if a.hist:
+        return hist_study()
+    if a.inventory:
+        return inventory()
     borrow = margin_rates(a.fetch)
     fr = pd.read_csv(OUT_CSV, usecols=["symbol", "rate", "funding_ts", "has_spot"])
     fr = fr[(fr.has_spot == 1) & (fr.funding_ts >= pd.Timestamp("2024-01-01").value // 1_000_000)]
