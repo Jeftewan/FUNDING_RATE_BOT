@@ -3,6 +3,14 @@
 Orden: más reciente primero. Cada sección conserva el texto original.
 
 
+## PIEVERSE #64: ganancia de suerte por un pool distorsionado (2026-12-28, rama `feat/position-forensics`)
+
+- +286,21 USDT netos, **reales** (cuadran con el recibo BSC y con Binance): +27,8 de la estrategia y +258,4 de suerte.
+- Una compra de 9.297 USDT llevó un pool de ~4,5 a 13,64; un bot llenó la venta límite del seguro a 6,41 y revendió.
+  El perp no se movió. No es señal de estrategia: excluirla al medir rendimiento (`gap_study.classify` → «suerte»).
+- Queda `scripts/position_forensics.py --pos N --railway` (skill `forense-posicion`). Informe:
+  `reports/position_64_pieverse_20261228.md`.
+
 ## Rentabilidad v2 (2026-12-13, rama `feat/profit-v2-20261213`)
 
 Pre-registros: `reports/prereg_profit_v2_20261213.md` (motor, consenso, monto, Earn) y
