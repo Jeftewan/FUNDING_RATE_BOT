@@ -82,6 +82,7 @@ frontend/               # Servicio Railway "web" (rootDirectory=/frontend)
 | `funding_rate_snapshots` | 90 días de tasas históricas, dedup por (symbol, exchange, funding_ts) |
 | `score_snapshots` | Evolución del score por oportunidad (ventana rolling 30 entradas) |
 | `market_feature_snapshots` | Señales horarias por par Binance spot_perp (clave única symbol, exchange, `ts_hour` = inicio de la hora UTC en epoch s): tasa estimada del próximo pago, mark/index, basis spot–perp (mids del book; tokens Alpha: VWAP 1m on-chain), `spot_source`, `alpha_liquidity_usd`, OI y Δ1h, taker buy/sell, top long/short (posición), intervalo y cap/floor, volatilidad 7 d. Retención 120 d. Ver "Señales de mercado horarias" |
+| `margin_inventory_snapshots` | USD prestables y tasa VIP 0 por hora en activos con funding ≤ 0 (`exchanges/margin_recorder.py`, `MARGIN_RECORD=1`). 180 d |
 
 Las migraciones se aplican automáticamente al arrancar vía `_run_migrations()`. Para agregar columnas a tablas existentes, añadir `ALTER TABLE ADD COLUMN IF NOT EXISTS` al array `migrations` en `core/database.py`.
 
@@ -290,6 +291,7 @@ BSC_MEV_PROTECTION    # default 1 (broadcast por mempool privada)
 BSC_PRIVATE_RPC_URL   # RPC anti-MEV de BSC para transmitir cuando el agregador no tiene broadcast (Kyber); vacío = RPC público
 EXCHANGE_PROXY_URL    # socks5h://user:pass@ip:puerto — salida a exchanges vía VPS (geobloqueo); vacío = directo
 REBALANCE_ENABLED     # =1 → el vigilante dispara el rebalanceo spot→margen (default apagado)
+MARGIN_RECORD         # =1 → registra cada hora préstamo y tasa de margin de activos con funding ≤ 0 (sin órdenes; default 0)
 REBALANCE_FRACTION    # fracción del camino ancla→SL que dispara el rebalanceo (default 0.6)
 PUBLIC_BASE_URL       # URL pública (https) para el webhook de botones de Telegram (default https://basyo.app)
 ```

@@ -1,6 +1,6 @@
 # CLAUDE.md — Funding Rate Arbitrage Bot (basyo)
 
-Estado al **2026-12-13** (ramas `feat/profitability-20261213` y `feat/profit-v2-20261213`: brecha backtest → real,
+Estado al **2026-12-28** (ramas `feat/profitability-20261213` y `feat/profit-v2-20261213`: brecha backtest → real,
 motor v2 con ADL, consenso, monto, mercado bajista y extremos). El detalle de cada estudio y del sistema vive en `docs/` (mapa al final); este archivo
 solo guarda lo que hace falta en cada sesión.
 
@@ -36,6 +36,19 @@ seguros SL/venta límite Kyber, rebalanceo spot→margen. Usuarios = inversores 
 - **Extremos direccionales** (long/short en funding ≥ 0.30 %/día): ninguna regla pasa; P(+30 % antes de −15 %) en
   14 d = 19 %; la mediana a 14 d es −6 %. No hay módulo de longs.
 
+## Estrategias (2026-12-28, `reports/prereg_estrategias_20261228.md`)
+- Brecha al 2026-12-28 (`gap_study_20261228.md`, sin suerte): motor +1.08, normales reales +0.57, colas −4.45, total −3.88 %/mes.
+- Con datos al 2026-12-28 el motor v2 **ya ve la cola**: la base pierde −0.84/−1.13 %/mes desde octubre. BULLA sola explica
+  la pérdida (−39.6 puntos; el resto +14.1): el problema es concentración y reentrada, no el funding alto.
+- Riesgo de cola: la logística (AUC 0.80) ordena bien, pero castigar, bloquear o salir (H1–H4) no pasa. Castigar (H1) baja la
+  caída de 20 a 4 % y cuesta 0.17–0.31 pp/mes en épocas normales.
+- Modelo: **no re-entrenar** (M2–M4 no ganan en cartera); score bien calibrado (31 % de filas ≥ 70).
+- No pasan: carry de acciones tokenizadas y tendencia (guías, Donchian, momentum).
+- **Carry inverso**: +1.67 %/mes con tasas históricas, pero solo 35 % de las señales tenía préstamo. En registro sin órdenes
+  (`MARGIN_RECORD=1`); el gate pide ≥ 80 %.
+- Capacidad medida: ~1 170 USD por cupo Alpha con impacto ≤ 0.5 %. Solo con Alpha: 0.92 %/mes a ≤ 10 k y 0.18 a ≥ 100 k.
+- Datos: `scripts/refresh_data.py [--check]`. Estudios y modelo con **Python 3.12** (el 3.14 del PATH no tiene los pins).
+
 ## Stack
 | Capa | Tecnología |
 |------|-----------|
@@ -65,7 +78,7 @@ seguros SL/venta límite Kyber, rebalanceo spot→margen. Usuarios = inversores 
 ## Configuración vigente (decisiones)
 - Solo Binance + spot_perp (`ENABLED_EXCHANGES=binance`, `ARBITRAGE_MODES=spot_perp`, `DEFI_ENABLED=0`).
 - Modelo ML (HistGB 20261009) manda el ranking; heurístico v11.0 = fallback. **No re-entrenar** (chequeo
-  2026-12-11 sano: IC 0.80 vs 0.68). Se promueve solo si pasa el gate de `scripts/ml_v2.py` (WF **y** hold-out).
+  2026-12-28 sano: IC 0.80 vs 0.68). Se promueve solo si pasa el gate de `scripts/ml_v2.py` (WF **y** hold-out).
 - Consenso de analistas (`analysis/analysts.py`) dimensiona (1.25×/0.75×); el orden lo da el modelo.
 - Entrada: espera basis ≥ 0.25 % hasta 6 h; salida: basis ≥ 0 hasta 48 h (`PATIENT_*`); tramos ≤ 0.15 % impacto
   cada 15 min; `FIRE_BASIS_MARGIN` 0.25.
@@ -82,16 +95,17 @@ convergencia; reglas LLM X4/E5 y LLM en prod; guarda de basis del rebalanceo 1�
 esperado"; ranking por probabilidad; cross_exchange/DeFi; recarga de margen; límites pareados; salida antes del SL;
 SL sobre LAST; sin límite Kyber; trailing stop; F 0.85/0.9; leverage sin rebalanceo; filtros de vol7/rng24, tamaño
 0.5× por riesgo y 8 cupos en el motor actual (2026-12-13); consenso v2 con label neto, monto sugerido C1–C3,
-Simple Earn del USDT ocioso, longs/shorts en funding extremo (2026-12-13, motor v2). Detalle y cifras:
+Simple Earn del USDT ocioso, longs/shorts en funding extremo (2026-12-13, motor v2); castigo/bloqueo/tamaño/salida por
+riesgo de cola H1–H4, M2–M4, carry de acciones, tendencia (2026-12-28). Detalle y cifras:
 `docs/decisiones/historial-estudios.md`.
 
 ## Calendario de chequeos pre-registrados
-- **2026-12-26**: modelo (`binance_dataset.py`, `ml_health.py --refresh-cache`, `ml_v2.py --refresh`,
+- **2027-01-11**: modelo (el del 2026-12-28 salió sano: IC 0.80 vs 0.68; PSI volumen 0.45) (`binance_dataset.py`, `ml_health.py --refresh-cache`, `ml_v2.py --refresh`,
   `live_performance.py`) → skill `chequeo-quincenal`.
 - **2027-01-05**: consenso en vivo (`scripts/consensus_live.py`).
 - **2027-01-15** o ≥ 20 ejecuciones instrumentadas: regla de espera de entrada/salida y `FIRE_BASIS_MARGIN`
   (`ops_review --fetch db` + `execution_decomp.py`). ≥ 10 tramos con ρ medido → pausa entre tramos.
-- ~ene-2027: señales (basis, OI) como features con ≥ 3–6 meses de historia.
+- 4 semanas después de activar `MARGIN_RECORD`: % de señales del carry inverso con ≥ 1 000 USD prestables (gate 80 %).
 
 ## Comandos
 ```bash

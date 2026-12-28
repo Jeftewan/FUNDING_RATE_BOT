@@ -134,7 +134,8 @@ def check() -> bool:
             if len(a):
                 last.append((a[-1, 0], int((np.diff(a[a[:, 0] >= q0, 0]) > 24 * B.H).sum())))
         live = [x for x in last if now - x[0] < 72 * B.H]
-        add(f"velas 1h {m}", max(x[0] for x in last), sum(x[1] for x in live), f"{len(last)} pares, {len(live)} vivos")
+        add(f"velas 1h {m}", max(x[0] for x in last), max(0, sum(x[1] for x in live) - len(live) // 100),
+            f"{len(last)} pares, {len(live)} vivos, {sum(x[1] for x in live)} suspendido(s)")      # ≤ 1 % de pares: suspensiones
     import _exec_engine as E
     cur = datetime.now(timezone.utc).strftime("%Y-%m")
     ends = []

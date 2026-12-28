@@ -3,6 +3,35 @@
 Orden: más reciente primero. Cada sección conserva el texto original.
 
 
+## Estrategias nuevas, cola Alpha y recalibración (2026-12-28, rama `feat/estrategias-20261228`)
+
+Pre-registro `reports/prereg_estrategias_20261228.md`. Datos renovados hasta 2026-12-28 (`scripts/refresh_data.py`).
+Q = desde 2026-10-01; C = antes.
+
+| Estudio | Resultado | Decisión |
+|---|---|---|
+| Cola Alpha (`tail_hazard_study`) | Base en Q: −0,84 (5 k) y −1,13 %/mes (10 k). H1 castigo: caída en Q 20→4 %, pero −0,31 / −0,17 pp en C | Ninguna pasa |
+| Modelo (`ml_recalib_study`) | M2–M4 suben el IC de 0,667 a 0,69–0,71 en Q, pero la cartera rinde 0,04–0,21 pp menos | Se mantiene 20261009 |
+| Score (M1) | 31,1 % de filas ≥ 70 (esperado 30); recalibrado, 38,0 | No se recalibra |
+| Acciones tokenizadas (`equity_carry_study`) | −0,41 a −0,18 %/mes; mejor caso con dividendos neutros y comisión 0: +0,10 | No pasa (gate 0,4) |
+| Tendencia, guías (`trend_study`, 24 variantes) | Mejor Sharpe 0,22 en 2025–2026; bruto 0,36 y los costos quitan 0,2 | No pasa (gate 0,8) |
+| Carry inverso, tasa histórica (`reverse_carry_study --hist`) | +1,67 %/mes [0,85; 2,57], 75 % de trimestres; con préstamo limitado, +0,64 a +1,27 | Pasa lo histórico → registro sin órdenes |
+| Cartera (`portfolio_mix_study`) | Solo Alpha: 0,92 %/mes a ≤ 10 k, 0,36 a 10–50 k, 0,18 a ≥ 100 k; en Q, negativo | Sin `allocator` |
+
+- **¿Qué anticipa la cola?** AUC de una caída ≥ 30 % en 4 h en los 7 d siguientes (Q, 1.463 eventos): logística 0,80,
+  funding 0,72, `rng24` 0,71, `vol7` 0,69. El 3 % de mayor riesgo sufre ADL en el 44–49 % de las operaciones.
+- **BULLA explica toda la pérdida simulada de Q**: −39,6 puntos frente a +14,1 del resto. H1 no la evita: también entra
+  una vez (−44 %). El riesgo es de **concentración y reentrada** en el mismo token, no de un filtro por operación.
+- El motor v2 con los datos nuevos **ya ve la cola real** (antes no calibraba): incluye diciembre y las operaciones
+  abiertas, valoradas a mercado.
+- Brecha real sin suerte: motor +1,08, trades normales +0,57, colas −4,45, total −3,88 %/mes sobre lo desplegado (21 trades).
+- Correcciones: el label salía al 2.º pago (producción usa el 3.º); la purga de 16 d filtraba labels de hasta 30 d; las
+  entradas recientes sin salida se descartaban (censura).
+- Dividendos: el corto los paga en el funding (EWY −11,57 % el 2026-12-15 01:00 UTC) y el token los recibe fuera del precio.
+- Préstamo de margin: historial de tasas desde 2024 e inventario son públicos (`exchanges/margin_recorder.py`). El
+  2026-12-28, 9 de 26 señales tenían ≥ 1.000 USD prestables; con interés > 0,2 %/día, solo el 20 % de los activos.
+- Comisiones: la mediana real de ida y vuelta en perp ya ronda 0,10 % del nocional; pagar con BNB ahorraría ≤ 0,01 pp.
+
 ## PIEVERSE #64: ganancia de suerte por un pool distorsionado (2026-12-28, rama `feat/position-forensics`)
 
 - +286,21 USDT netos, **reales** (cuadran con el recibo BSC y con Binance): +27,8 de la estrategia y +258,4 de suerte.

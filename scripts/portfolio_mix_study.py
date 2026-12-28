@@ -28,10 +28,12 @@ def alpha_capacity() -> float:
 def load():
     a = pd.read_pickle(ROOT / "cache" / "alpha_daily.pkl")
     out = {"alpha": a[("base", "n")], "alpha×2": a[("base", "s")]}
-    for k, f in (("equity", "equity_carry_daily.pkl"), ("trend", "trend_daily.pkl"), ("reverse", "reverse_daily.pkl")):
+    for k, f in (("equity", "equity_carry_daily.pkl"), ("trend", "trend_daily.pkl"), ("inverso", "reverse_limited_daily.pkl")):
         p = ROOT / "cache" / f
         if p.exists():
-            out[k] = pd.read_pickle(p)
+            x = pd.read_pickle(p)
+            # la mejor variante de cada estudio (acciones en %, a fracción)
+            out[k] = {"equity": lambda: x[("V2", 2, "0,10 %")] / 100, "trend": lambda: x[("G−ADX", "1d", "L/C")]}.get(k, lambda: x)()
     return out
 
 
@@ -51,13 +53,19 @@ def main():
     hi = min(x.index.max() for k, x in s.items() if k in ok or k.startswith("alpha"))
     s = {k: x.reindex(range(lo, hi + 1), fill_value=0.0) for k, x in s.items()}
     cap = alpha_capacity()
-    rows = []
+    rows, info = [], []
     for name, usd, (wa, we, wt) in TIERS:
         k = min(1.0, cap * 2 * SLOTS / (usd * wa))                        # parte del tramo Alpha que cabe
         for al in ("alpha", "alpha×2"):
             mix = s[al] * wa * k
             mix = mix + (s["equity"] * we if "equity" in ok else 0) + (s["trend"] * wt if "trend" in ok else 0)
             rows.append([name, "estrés ×2" if al != "alpha" else "normal", f"{k * 100:.0f} %", *stats(mix)])
+            q = mix[mix.index >= ST.Q0 // ST.DAY]
+            rows[-1].append(q.mean() * 3000)
+            if "inverso" in s:                                              # informativo: la caja libre en carry inverso
+                free = (0 if "equity" in ok else we) + (0 if "trend" in ok else wt)
+                m2 = mix + s["inverso"] * free
+                info.append([name, rows[-1][1], f"{free * 100:.0f} %", *stats(m2), m2[m2.index >= ST.Q0 // ST.DAY].mean() * 3000])
     day = pd.to_datetime(range(lo, hi + 1), unit="D")
     corr = pd.DataFrame({k: v.to_numpy() for k, v in s.items() if k != "alpha×2"}, index=day).resample("W").sum().corr()
     today = datetime.now(timezone.utc)
@@ -65,7 +73,12 @@ def main():
          "Pre-registro: `reports/prereg_estrategias_20261228.md` §5. Pesos Alpha/acciones/tendencia: 60/20/20, 40/40/20 y "
          f"20/60/20. Pasaron su gate: {', '.join(sorted(ok)) or 'ninguna'}; lo que no pasó queda en caja (0 %).", "",
          f"Periodo común: {day[0]:%Y-%m-%d} → {day[-1]:%Y-%m-%d}. Nocional Alpha por cupo con impacto ≤ 0,5 %: {cap:,.0f} USD.", "",
-         ST.md(pd.DataFrame(rows, columns=["capital", "cola Alpha", "tramo Alpha usable", "%/mes", "p10 mes", "caída %"])), "",
+         ST.md(pd.DataFrame(rows, columns=["capital", "cola Alpha", "tramo Alpha usable", "%/mes", "p10 mes", "caída %", "Q %/mes"])), "",
+         "## Informativo: la caja libre en carry inverso", "",
+         "Solo pasó la parte histórica de su gate. Serie con interés de préstamo ≤ 0,20 %/día (aproxima la disponibilidad vista "
+         "el 2026-12-28); sin límite de tamaño, así que por encima de 10 k es optimista.", "",
+         ST.md(pd.DataFrame(info, columns=["capital", "cola Alpha", "en carry inverso", "%/mes", "p10 mes", "caída %", "Q %/mes"])),
+         "",
          "## Correlación semanal", ST.md(corr.reset_index(names="")), ""]
     (ROOT / "reports" / f"portfolio_mix_study_{today:%Y%m%d}.md").write_text("\n".join(L), encoding="utf-8")
     print("\n".join(L))
