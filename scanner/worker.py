@@ -807,7 +807,9 @@ class ScannerWorker:
                     global_p95 = db_persist.get_global_netapr_p95() if db_persist else None
                     if global_p95 is not None:
                         for opp in opportunities[:10]:
-                            net_apr = opp.get("model_prediction")
+                            net_apr = opp.get("net_apr_risk")      # descontado por riesgo de desplome
+                            if net_apr is None:
+                                net_apr = opp.get("model_prediction")
                             if net_apr is None:
                                 continue
                             exc = detect_exceptional(

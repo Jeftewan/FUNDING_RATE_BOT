@@ -6,7 +6,7 @@ from analysis.funding import FundingAggregator
 from analysis.fees import (calculate_spot_perp_fees, calculate_cross_exchange_fees,
                            calculate_break_even_hours)
 from analysis.scoring import opportunity_score, stability_grade, grade_from_net_apr, estimated_hold_days
-from analysis import ml_scorer, ml_confidence
+from analysis import ml_scorer, ml_confidence, tail_risk
 from analysis.ml_features import LOOKBACK, window_stats, fee_drag_deterministic
 
 log = logging.getLogger("bot")
@@ -77,6 +77,14 @@ class ArbitrageScanner:
             model_score, model_pred = ms
             return model_score, heuristic_score, model_pred
         return heuristic_score, heuristic_score, None
+
+    def _crash_risk(self, fr, spot_venue, model_pred, settled):
+        """(P de desplome, APR descontado, faltan velas). Solo Alpha en Binance con predicción > 0."""
+        if (spot_venue != "bsc" or fr.exchange.lower() != "binance" or model_pred is None or model_pred <= 0
+                or not tail_risk.enabled()):
+            return None, None, False
+        p = tail_risk.assess(fr.symbol, settled, fr.payments_per_day, self.exchange_manager.hourly_bars)
+        return (None, None, True) if p is None else (p, tail_risk.discounted(model_pred, p), False)
 
     def _fetch_history(self, symbol: str, exchange: str, limit: int):
         """Route history fetch to the correct manager (CEX vs DeFi)."""
@@ -215,7 +223,11 @@ class ArbitrageScanner:
         model_params = self._model_params(all_rates_hist, fr, score_params)
         display_score, _, model_pred = self._resolve_score(sc, model_params)
         score_heuristic = sc
-        grade = grade_from_net_apr(model_pred) if model_pred is not None else stability_grade(display_score)
+        crash_prob, net_apr_risk, risk_missing = self._crash_risk(fr, spot_venue, model_pred, all_rates_hist)
+        if net_apr_risk is not None:             # el orden usa el APR descontado; model_prediction no cambia
+            display_score = ml_scorer.score_for(net_apr_risk)
+        eff = net_apr_risk if net_apr_risk is not None else model_pred
+        grade = grade_from_net_apr(eff) if eff is not None else stability_grade(display_score)
         est_days = estimated_hold_days(hist_dict, fr.payments_per_day)
         # Confianza: solo donde se opera (pred > 0, zona de entrenamiento de las cabezas).
         conf = None
@@ -250,6 +262,9 @@ class ArbitrageScanner:
             confidence_tier=conf.get("confidence_tier"),
             size_mult=conf.get("size_mult"),
             rel_width=conf.get("rel_width"),
+            crash_prob=crash_prob,
+            net_apr_risk=net_apr_risk,
+            risk_missing=risk_missing,
             has_spot=has_spot,
             spot_venue="bsc" if spot_venue == "bsc" else fr.exchange.lower(),
             mins_to_next=fr.mins_to_next,

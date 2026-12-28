@@ -291,6 +291,7 @@ BSC_MEV_PROTECTION    # default 1 (broadcast por mempool privada)
 BSC_PRIVATE_RPC_URL   # RPC anti-MEV de BSC para transmitir cuando el agregador no tiene broadcast (Kyber); vacío = RPC público
 EXCHANGE_PROXY_URL    # socks5h://user:pass@ip:puerto — salida a exchanges vía VPS (geobloqueo); vacío = directo
 REBALANCE_ENABLED     # =1 → el vigilante dispara el rebalanceo spot→margen (default apagado)
+TAIL_PENALTY          # =1 → el score de los tokens Alpha usa el APR descontado por riesgo de desplome (analysis/tail_risk.py; default 0)
 MARGIN_RECORD         # =1 → registra cada hora préstamo y tasa de margin de activos con funding ≤ 0 (sin órdenes; default 0)
 REBALANCE_FRACTION    # fracción del camino ancla→SL que dispara el rebalanceo (default 0.6)
 PUBLIC_BASE_URL       # URL pública (https) para el webhook de botones de Telegram (default https://basyo.app)

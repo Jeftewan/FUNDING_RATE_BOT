@@ -26,8 +26,10 @@ def alpha_capacity() -> float:
 
 
 def load():
-    a = pd.read_pickle(ROOT / "cache" / "alpha_daily.pkl")
-    out = {"alpha": a[("base", "n")], "alpha×2": a[("base", "s")]}
+    # motor corregido (scripts/exit_study.py): rebalanceo y ADL con probabilidad 0,22; estrés = 0,45
+    a = pd.read_pickle(ROOT / "cache" / "exit_results.pkl")
+    day = lambda p: pd.concat([x["daily"] for x in a[("base", p, False, False)]]).groupby(level=0).sum() / 100  # noqa: E731
+    out = {"alpha": day(0.22), "alpha×2": day(0.45)}
     for k, f in (("equity", "equity_carry_daily.pkl"), ("trend", "trend_daily.pkl"), ("inverso", "reverse_limited_daily.pkl")):
         p = ROOT / "cache" / f
         if p.exists():
@@ -59,7 +61,7 @@ def main():
         for al in ("alpha", "alpha×2"):
             mix = s[al] * wa * k
             mix = mix + (s["equity"] * we if "equity" in ok else 0) + (s["trend"] * wt if "trend" in ok else 0)
-            rows.append([name, "estrés ×2" if al != "alpha" else "normal", f"{k * 100:.0f} %", *stats(mix)])
+            rows.append([name, "estrés: ADL ×2" if al != "alpha" else "normal", f"{k * 100:.0f} %", *stats(mix)])
             q = mix[mix.index >= ST.Q0 // ST.DAY]
             rows[-1].append(q.mean() * 3000)
             if "inverso" in s:                                              # informativo: la caja libre en carry inverso
@@ -72,7 +74,8 @@ def main():
     L = [f"# Cartera por rangos de capital — {today:%Y-%m-%d}", "",
          "Pre-registro: `reports/prereg_estrategias_20261228.md` §5. Pesos Alpha/acciones/tendencia: 60/20/20, 40/40/20 y "
          f"20/60/20. Pasaron su gate: {', '.join(sorted(ok)) or 'ninguna'}; lo que no pasó queda en caja (0 %).", "",
-         f"Periodo común: {day[0]:%Y-%m-%d} → {day[-1]:%Y-%m-%d}. Nocional Alpha por cupo con impacto ≤ 0,5 %: {cap:,.0f} USD.", "",
+         f"Periodo común: {day[0]:%Y-%m-%d} → {day[-1]:%Y-%m-%d}. Nocional Alpha por cupo con impacto ≤ 0,5 %: {cap:,.0f} USD. "
+         "Alpha con el motor corregido de `exit_study_20261228.md`.", "",
          ST.md(pd.DataFrame(rows, columns=["capital", "cola Alpha", "tramo Alpha usable", "%/mes", "p10 mes", "caída %", "Q %/mes"])), "",
          "## Informativo: la caja libre en carry inverso", "",
          "Solo pasó la parte histórica de su gate. Serie con interés de préstamo ≤ 0,20 %/día (aproxima la disponibilidad vista "

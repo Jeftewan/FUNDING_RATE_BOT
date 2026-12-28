@@ -70,6 +70,9 @@ class Var:
     cap_days: float = 30      # hold máximo
     tp_floor: float = None    # salida: basis de venta ≥ tp_floor con el funding en el piso (analysis/signals)
     floor_n: int = 1          # pagos liquidados desde la entrada que deben estar en el piso
+    adl_mode: str = "sell"    # tras un ADL: "sell" vende ya | "exit" reabre el short y sale con espera | "hold" sigue
+    adl_lag: int = 2          # min hasta reabrir el short
+    adl_again: bool = False   # el short reabierto sufre un segundo ADL (se sortea fuera, scripts/exit_study.py)
     mtm: bool = False         # entradas sin salida observada: cerrar a mercado al final de los datos (evita la
                               # censura que dejaba fuera a las operaciones vivas del último mes)
 
@@ -174,6 +177,51 @@ def fill_shares(S, t, usd, pol):
     return f1, SIG.fill_share(vals, pol.th_e)
 
 
+def exit_fills(S, start, usd, frac, v, tries=4):
+    """Venta paciente desde `start`: [(vela, costo %, peso)]; hasta `tries` ventanas y la última a mercado."""
+    outs, left, st = [], 1.0, start
+    for attempt in range(tries):
+        out = leg(S, st, "sell", left * frac * usd, v, force=attempt == tries - 1 or not v.pol.wait)
+        if out is None:
+            st += v.pol.win_x
+            continue
+        xf, xn = out
+        outs += [(j, c, left / xn) for j, c in xf]
+        left -= len(xf) * left / xn
+        if left <= 1e-9:
+            break
+        st = max(st + v.pol.win_x, (xf[-1][0] + 1) if xf else 0)
+    if outs and left > 1e-9:
+        outs.append((outs[-1][0], outs[-1][1], left))
+    return outs
+
+
+def after_adl(S, k0, k1, PE, SE, usd, frac, v):
+    """Tras un ADL en [k0, k1): reabre el short a los `adl_lag` min con la misma cantidad y sigue cubierto.
+    (valor por unidad sobre los precios de entrada, vela final, funding del segundo tramo, vela del ADL) o None."""
+    pol = v.pol
+    thr = S.adl_ref(pol.adl_win)[k0:k1] * (1 - pol.adl_drop)
+    td = E._first((S.pl[k0:k1] <= thr) & (thr < PE))
+    j = k0 + td + v.adl_lag
+    if td < 0 or j + 1 >= S.n - 1:
+        return None
+    p_adl, P2 = float(thr[td]), float(S.pc[j]) * (1 - PERP / 100)
+    k = P2 / PE                                               # `protect` normaliza por la entrada: se reescala
+    outs = (exit_fills(S, j + 1, usd, frac, v, tries=2) if v.adl_mode == "exit"      # una espera (48 h) y a mercado
+            else exit_fills(S, max(j + 1, k1), usd, frac, v))
+    if not outs:
+        return None
+    pol2 = replace(pol, adl_fresh=True) if v.adl_again else replace(pol, adl_drop=None)
+    ev = E.protect(S, j + 1, outs[0][0], P2, SE * k, frac * usd * k, pol2, v.lev)
+    if ev:
+        val, end = ev[0], ev[1]
+        fund = (S.G[end] - S.G[j]) / PE
+    else:
+        val = sum(w * (S.sc[i] * (1 - c / 100) / (SE * k) - S.pc[i] * (1 + PERP / 100) / P2) for i, c, w in outs)
+        fund, end = sum(w * (S.G[i] - S.G[j]) for i, _, w in outs) / PE, outs[-1][0]
+    return k - p_adl / PE + k * val, end, fund, k0 + td
+
+
 # ── Ciclo de vida con TP, rebalanceo y gas ─────────────────────────────
 def lifecycle(S, t, usd, v, hold):
     """dict o None (sin precio). Valores en % del nocional objetivo; sin entrada → todo 0."""
@@ -208,22 +256,9 @@ def lifecycle(S, t, usd, v, hold):
                 hit = E._first((S.ex("sell", c_x)[lo:hi] >= v.tp_floor) & floor_mask(S, v.floor_n)[lo:hi])
                 if hit >= 0:
                     start = min(start, lo + hit)
-    outs, left, st = [], 1.0, start
-    for attempt in range(4):
-        out = leg(S, st, "sell", left * frac * usd, v, force=attempt == 3 or not pol.wait)
-        if out is None:
-            st += pol.win_x
-            continue
-        xf, xn = out
-        outs += [(j, c, left / xn) for j, c in xf]
-        left -= len(xf) * left / xn
-        if left <= 1e-9:
-            break
-        st = max(st + pol.win_x, (xf[-1][0] + 1) if xf else 0)
+    outs = exit_fills(S, start, usd, frac, v)
     if not outs:
         return None
-    if left > 1e-9:
-        outs.append((outs[-1][0], outs[-1][1], left))
     k1 = outs[0][0]
 
     # Seguros por segmentos: cada rebalanceo vende la ganancia del spot, la deposita como margen y
@@ -259,7 +294,12 @@ def lifecycle(S, t, usd, v, hold):
                     continue
         ev = E.protect(S, k, k1, PEc, SEc, frac * usd, pol, lev)
         break
-    if ev:
+    redo = after_adl(S, k, k1, PEc, SEc, usd, frac, v) if ev and ev[2] == "D" and v.adl_mode != "sell" else None
+    if redo:
+        val, t_out, f2, t_adl = redo
+        fund += (S.G[t_adl] - Gs) / PEc + f2
+        code, n_out = 6, len(outs)
+    elif ev:
         val, j, case = ev
         fund += (S.G[j] - Gs) / PEc
         code = {"A": 2, "B": 3, "AB": 4, "D": 5}[case]

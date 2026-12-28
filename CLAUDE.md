@@ -38,15 +38,17 @@ seguros SL/venta límite Kyber, rebalanceo spot→margen. Usuarios = inversores 
 
 ## Estrategias (2026-12-28, `reports/prereg_estrategias_20261228.md`)
 - Brecha al 2026-12-28 (`gap_study_20261228.md`, sin suerte): motor +1.08, normales reales +0.57, colas −4.45, total −3.88 %/mes.
-- Con datos al 2026-12-28 el motor v2 **ya ve la cola**: la base pierde −0.84/−1.13 %/mes desde octubre. BULLA sola explica
-  la pérdida (−39.6 puntos; el resto +14.1): el problema es concentración y reentrada, no el funding alto.
-- Riesgo de cola: la logística (AUC 0.80) ordena bien, pero castigar, bloquear o salir (H1–H4) no pasa. Castigar (H1) baja la
-  caída de 20 a 4 % y cuesta 0.17–0.31 pp/mes en épocas normales.
+- **Motor corregido** (`exit_study_20261228.md`): con rebalanceo y ADL en 22 % de las caídas ≥ 30 % (2 de 9 reales), octubre–diciembre
+  pasa de −1.12 a **+1.29 %/mes**. Usar `scripts/exit_study.py` como base; `engine_v2` sin rebalanceo exagera SL y ADL. Aún
+  subestima: los ADL reales cayeron en desplomes de 67–91 %.
+- **Castigo por desplome** (`analysis/tail_risk.py`, `score − 458·P`): baja el peor 1 % un 24.8 % (el gate pedía 25) sin costo en C
+  → código listo, `TAIL_PENALTY=0`. Reabrir el short tras un ADL, vender todo tras el SL y vedas por token no pasan.
+- Consenso v1 se mantiene; a igual capital su sizing aporta 0.08 pp por operación (lo demás es apostar más).
 - Modelo: **no re-entrenar** (M2–M4 no ganan en cartera); score bien calibrado (31 % de filas ≥ 70).
-- No pasan: carry de acciones tokenizadas y tendencia (guías, Donchian, momentum).
+- No pasan: carry de acciones tokenizadas (con señal de 30 d, +0.13…+0.22 %/mes; gate 0.4) y tendencia (guías, Donchian, momentum).
 - **Carry inverso**: +1.67 %/mes con tasas históricas, pero solo 35 % de las señales tenía préstamo. En registro sin órdenes
   (`MARGIN_RECORD=1`); el gate pide ≥ 80 %.
-- Capacidad medida: ~1 170 USD por cupo Alpha con impacto ≤ 0.5 %. Solo con Alpha: 0.92 %/mes a ≤ 10 k y 0.18 a ≥ 100 k.
+- Capacidad medida: ~1 170 USD por cupo Alpha con impacto ≤ 0.5 %. Solo con Alpha: 1.08 %/mes a ≤ 10 k y 0.21 a ≥ 100 k.
 - Datos: `scripts/refresh_data.py [--check]`. Estudios y modelo con **Python 3.12** (el 3.14 del PATH no tiene los pins).
 
 ## Stack
@@ -96,13 +98,14 @@ esperado"; ranking por probabilidad; cross_exchange/DeFi; recarga de margen; lí
 SL sobre LAST; sin límite Kyber; trailing stop; F 0.85/0.9; leverage sin rebalanceo; filtros de vol7/rng24, tamaño
 0.5× por riesgo y 8 cupos en el motor actual (2026-12-13); consenso v2 con label neto, monto sugerido C1–C3,
 Simple Earn del USDT ocioso, longs/shorts en funding extremo (2026-12-13, motor v2); castigo/bloqueo/tamaño/salida por
-riesgo de cola H1–H4, M2–M4, carry de acciones, tendencia (2026-12-28). Detalle y cifras:
+riesgo de cola H1–H4, M2–M4, carry de acciones (también v2 y apalancado), tendencia, reapertura del short tras ADL, S1/S2 tras SL,
+veda/tope/medio tamaño por token (2026-12-28). Detalle y cifras:
 `docs/decisiones/historial-estudios.md`.
 
 ## Calendario de chequeos pre-registrados
 - **2027-01-11**: modelo (el del 2026-12-28 salió sano: IC 0.80 vs 0.68; PSI volumen 0.45) (`binance_dataset.py`, `ml_health.py --refresh-cache`, `ml_v2.py --refresh`,
   `live_performance.py`) → skill `chequeo-quincenal`.
-- **2027-01-05**: consenso en vivo (`scripts/consensus_live.py`).
+- Consenso en vivo: adelantado al 2026-12-28 (tramo 8–9 cumple 12 %, un solo mes); repetir con el chequeo del modelo.
 - **2027-01-15** o ≥ 20 ejecuciones instrumentadas: regla de espera de entrada/salida y `FIRE_BASIS_MARGIN`
   (`ops_review --fetch db` + `execution_decomp.py`). ≥ 10 tramos con ρ medido → pausa entre tramos.
 - 4 semanas después de activar `MARGIN_RECORD`: % de señales del carry inverso con ≥ 1 000 USD prestables (gate 80 %).

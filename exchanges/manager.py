@@ -574,6 +574,16 @@ class ExchangeManager:
             log.warning(f"Klines failed {symbol}@{exchange_name}: {e}")
             return []
 
+    def hourly_bars(self, symbol: str, limit: int):
+        """([[ts, máx, mín, cierre, volumen USD], …] de 1 h del perp Binance, fecha de listado en ms).
+        Endpoint crudo: `fetch_ohlcv` da el volumen en moneda base."""
+        ex = self._exchanges["binance"]
+        self._ensure_markets(ex)
+        m = ex.market(f"{symbol}/USDT:USDT")
+        rows = ex.fapiPublicGetKlines({"symbol": m["id"], "interval": "1h", "limit": limit})
+        return ([[int(r[0]), float(r[2]), float(r[3]), float(r[4]), float(r[7])] for r in rows],
+                int(m.get("created") or 0))          # `info` se descarta en _ensure_markets
+
     def get_exchange_status(self) -> dict:
         """Check connectivity for all configured exchanges."""
         status = {}

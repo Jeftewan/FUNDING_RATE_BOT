@@ -214,11 +214,25 @@ def load_ops():
     return e
 
 
+def export(hz):
+    """Artefacto de producción (analysis/tail_risk.py): logística de la semana en curso y descuento ajustado."""
+    import json
+    from exit_study import LOSS_ADL, P_ADL, PENALTY as ADJUSTED
+    week = int(time.time() * 1000 // ST.WEEK)
+    lo, hi, mu, sd, b, b0 = hz.fit(week)
+    out = {"version": datetime.now(timezone.utc).strftime("%Y%m%d"), "feats": FEATS, "horizon_days": HORIZON_D, "drop": DROP,
+           "p_adl": P_ADL, "loss_adl_pct": LOSS_ADL, "penalty": round(ADJUSTED, 4), "b0": b0,
+           **{k: [float(x) for x in v] for k, v in (("lo", lo), ("hi", hi), ("mu", mu), ("sd", sd), ("coef", b))}}
+    (ROOT / "models" / "tail_risk.json").write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
+    print(f"→ models/tail_risk.json (semana {week}, descuento {out['penalty']})")
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--panel", action="store_true")
     ap.add_argument("--h4", action="store_true")
+    ap.add_argument("--export", action="store_true", help="coeficientes de esta semana → models/tail_risk.json")
     ap.add_argument("--workers", type=int, default=8)
     a = ap.parse_args()
     t0 = time.time()
@@ -226,6 +240,8 @@ def main():
         return build_panel(a.workers)
     panel = pd.read_pickle(PANEL)
     hz = Hazard(panel)
+    if a.export:
+        return export(hz)
     e = load_ops()
     e["P"] = hz.predict(e.fillna({k: 0 for k in FEATS}))
     # ¿la logística aporta sobre rng24? Fuera de muestra: 2026 en el panel de todos los perps

@@ -105,6 +105,11 @@ def _calibrate(pred: float) -> int:
     return max(0, min(score, 100))
 
 
+def score_for(net_apr: float):
+    """Score 0–100 que le toca a un APR neto dado (None sin modelo)."""
+    return _calibrate(net_apr) if _model is not None else None
+
+
 def predict_score(params: dict, indicators: dict):
     """Devuelve (model_score:int 0–100, model_pred:float) o None.
 

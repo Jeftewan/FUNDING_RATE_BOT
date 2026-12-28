@@ -3,10 +3,42 @@
 Orden: más reciente primero. Cada sección conserva el texto original.
 
 
+## Motor corregido, castigo, salidas forzadas, reentrada, consenso y acciones v2 (2026-12-28, mismo PR)
+
+Pre-registro `reports/prereg_salidas_20261228.md`. Informes: `exit_study`, `equity_carry_v2`, `consensus_study`,
+`consensus_live` y `consensus_size`, todos `_20261228.md`.
+
+**Corrige la sección siguiente:** el motor de aquel estudio no simulaba el rebalanceo (activo en producción) y suponía ADL en
+toda caída ≥ 30 % en 4 h (en real, 2 de 9). Las cifras de cola, H1–H4 y M2–M4 en cartera de abajo salen de ese motor.
+
+| Motor (10 k, 5 cupos) | C %/mes | Q %/mes | Peor 1 % por op | ADL, % ops |
+|---|---|---|---|---|
+| Anterior: sin rebalanceo, ADL siempre | 2,03 | −1,12 | −50,8 | 32 |
+| Con rebalanceo, ADL siempre | 1,93 | +0,98 | −52,2 | 42 |
+| **Con rebalanceo, ADL p = 0,22 (base vigente)** | 1,86 | **+1,29** | −20,5 | 9 (real 8–10) |
+
+| Estudio | Resultado | Decisión |
+|---|---|---|
+| Castigo ajustado (`score − 458·P`) | Peor 1 % de −20,5 a −15,4: 24,8 % menos (pedía 25); sin BULLA, 18 %. C +0,13, Q −0,06 pp; caída Q 1,16 → 0,34 | No pasa por 0,2 puntos: código listo y **apagado** (`TAIL_PENALTY`) |
+| Tras ADL: reabrir el short (A1, A1b, A2) | −0,03 a +0,01 pp/mes, IC incluye 0; el peor 1 % empeora | No pasa: se vende ya |
+| Tras SL: vender todo (S1), límite a 1,5 % (S2) | 0,00 pp/mes | No pasa: 4 tramos × 10 min |
+| Veda, tope y medio tamaño por token (R1–R3) | Q −0,09 a −0,20 pp; peor 1 % solo 7–14 % mejor | No pasa |
+| Consenso (dos meses más de datos) | Ninguna P calibrada pasa | Se mantiene v1 |
+| Acciones v2 (E1–E3) | Señal de 30 d: de −0,16 a +0,13…+0,22 %/mes, IC > 0 | No pasa (gate 0,4) |
+
+- Con rebalanceo casi no hay SL con spot desnudo: 0,05 % de las operaciones simuladas. Por eso S1 y S2 no mueven nada.
+- **Límite del motor:** sortea el ADL igual en toda caída ≥ 30 %. Los dos reales ocurrieron en caídas de 67 y 91 %, así que la
+  pérdida del ADL puede estar subestimada. El +1,29 no es una predicción: lo real sin suerte fue −3,88 %/mes por BULLA.
+- **Sizing por consenso:** ordena (≥ 6: 2,29 % por op; ≤ 5: 1,47), pero a igual capital aporta 0,08 pp por op. El +24 % de su
+  informe es casi todo apostar más. En vivo (2026-11-26 → 12-27, 1.657 filas) el tramo 8–9 cumplió solo 12 %.
+- **Acciones:** a 2x–10x el leverage del short suma ≤ 0,05 pp. Préstamo de USDT al 3,9 % anual frente a 3–4 % neto por operación:
+  apalancar el spot no suma. Simple Earn (> 200 USD) paga 1,56 % anual, ~0,13 %/mes.
+- Capacidad con el motor corregido: solo Alpha 1,08 / 0,42 / 0,21 %/mes a ≤ 10 k / 10–50 k / ≥ 100 k.
+
 ## Estrategias nuevas, cola Alpha y recalibración (2026-12-28, rama `feat/estrategias-20261228`)
 
 Pre-registro `reports/prereg_estrategias_20261228.md`. Datos renovados hasta 2026-12-28 (`scripts/refresh_data.py`).
-Q = desde 2026-10-01; C = antes.
+Q = desde 2026-10-01; C = antes. **Cifras de cola y cartera con el motor anterior: ver la sección previa.**
 
 | Estudio | Resultado | Decisión |
 |---|---|---|

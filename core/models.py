@@ -84,6 +84,11 @@ class SpotPerpOpportunity:
     confidence_tier: str = None
     size_mult: float = None
     rel_width: float = None
+    # Riesgo de desplome (analysis/tail_risk, solo Alpha): P a 7 d y APR neto ya descontado (el que da el score).
+    # Los dos None = apagado o no aplica; risk_missing = aplicaba pero no hubo velas.
+    crash_prob: float = None
+    net_apr_risk: float = None
+    risk_missing: bool = False
     has_spot: bool = True
     spot_venue: str = ""            # "binance" (spot CEX) | "bsc" (solo on-chain Alpha)
     spot_volume: float = 0
@@ -121,6 +126,9 @@ class SpotPerpOpportunity:
             "confidence_tier": self.confidence_tier,
             "size_mult": self.size_mult,
             "rel_width": self.rel_width,
+            "crash_prob": self.crash_prob,
+            "net_apr_risk": self.net_apr_risk,
+            "risk_missing": self.risk_missing,
             "mins_to_next": self.mins_to_next,
             "next_funding_ts": self.next_funding_ts,
             "rsi": self.rsi,

@@ -6,6 +6,8 @@ Pre-registro: reports/prereg_estrategias_20261228.md §2.
     python -u scripts/refresh_data.py --only bars
     python -u scripts/equity_carry_study.py --fetch     # funding liquidado y libros actuales
     python -u scripts/equity_carry_study.py             # → reports/equity_carry_study_YYYYMMDD.md
+    python -u scripts/equity_carry_study.py --v2        # entrada y salida mejoradas → reports/equity_carry_v2_YYYYMMDD.md
+                                                        # (reports/prereg_salidas_20261228.md §5)
 """
 import argparse
 import json
@@ -32,11 +34,15 @@ MIN_SPOT_VOL, MIN_DAYS = 0.5e6, 30
 VARS = {"V1": dict(slots=5, enter=6.0, leave=1.0), "V2": dict(slots=10, enter=6.0, leave=1.0),
         "V3": dict(slots=5, enter=6.0, neg=3)}
 LEVS = (2, 3, 5)
+VARS2 = {"E1 señal 30 d": dict(sig="F30"), "E2 + espera de basis": dict(sig="F30", wait=True),
+         "E3 + 70 % maker": dict(sig="F30", wait=True, maker=0.7)}
+LEVS2, SLOTS2, MAKER_FEE = (2, 5, 10), (5, 10), 0.02
 IMPACT_USD = 100_000
 
 
-def rt_cost(spot_fee=SPOT_FEE):
-    return 2 * spot_fee + 2 * PERP_FEE + 4 * HALF_SPREAD
+def rt_cost(spot_fee=SPOT_FEE, maker=0.0):
+    """Ida y vuelta, %. La fracción `maker` paga la comisión baja del perp y no cruza el spread."""
+    return 2 * spot_fee + 2 * (PERP_FEE + maker * (MAKER_FEE - PERP_FEE)) + 4 * HALF_SPREAD * (1 - maker)
 
 
 def fetch_books():
@@ -91,8 +97,20 @@ def load_pair(perp, spot, fr):
     return d
 
 
-def simulate(data, slots, enter, lev, leave=None, neg=None, cost=None, offset=0):
-    """Cartera horaria. Devuelve serie diaria (% del capital), operaciones y caída."""
+def add_v2(d):
+    """Dividendos neutros, funding medio de 30 d y basis frente a sus 7 d previos (sin la vela actual)."""
+    d = d.copy()
+    d["f"] = d.f.where(d.f > -1.0, 0.0)
+    d["F30"] = d.f.rolling(720, min_periods=600).sum() / 30 * 365
+    b = d.P / d.S - 1
+    past = b.shift(1).rolling(168, min_periods=100)
+    d["rich"], d["cheap"] = b >= past.quantile(.75), b <= past.quantile(.50)
+    return d
+
+
+def simulate(data, slots, enter, lev, leave=None, neg=None, cost=None, offset=0, sig="F7", wait=False):
+    """Cartera horaria. Devuelve serie diaria (% del capital), operaciones y caída.
+    `wait`: entra solo con basis alta y sale con basis baja (hasta 24 h); se ejecuta 1 h después de verla."""
     cost = rt_cost() if cost is None else cost
     idx = np.unique(np.concatenate([d.index.to_numpy() for d in data.values()]))
     idx = idx[idx >= idx[0] + offset * ST.DAY]
@@ -120,6 +138,13 @@ def simulate(data, slots, enter, lev, leave=None, neg=None, cost=None, offset=0)
             e["ref"] = float(seg.P.max())
         return fund, dv, reb
 
+    def when(k, t, nxt, col):
+        """Hora de ejecución: 1 h después de la primera vela de [t, nxt) con la condición; None si no aparece."""
+        ts, d = rows[k]
+        a, b = np.searchsorted(ts, [t, nxt - B.H], "left")
+        hit = np.flatnonzero(d[col].to_numpy()[a:b])
+        return int(ts[a + hit[0]]) + B.H if len(hit) else None
+
     for i, t in enumerate(dec[:-1]):
         nxt = dec[i + 1]
         t_ex = t + B.H                                        # se decide a las 00:00 y se ejecuta 1 h después
@@ -128,24 +153,28 @@ def simulate(data, slots, enter, lev, leave=None, neg=None, cost=None, offset=0)
             j = np.searchsorted(ts, t, "right") - 1
             if j >= 0 and t - ts[j] <= 3 * B.H:
                 info[k] = d.iloc[j]
-        day = 0.0
+        day, free = 0.0, slots - len(pos)
         for k in list(pos):
             r = info.get(k)
-            out = r is not None and (r.F7 < leave if neg is None else r.neg3 >= neg and t - pos[k]["t"] >= ST.DAY)
+            out = r is not None and (r[sig] < leave if neg is None else r.neg3 >= neg and t - pos[k]["t"] >= ST.DAY)
             if out:
-                f_, v_, c_ = mark(k, t, t_ex)
+                t_out = (when(k, t, nxt, "cheap") or nxt) if wait else t_ex
+                f_, v_, c_ = mark(k, t, t_out)
                 e = pos[k]
                 tot = f_ + v_ - c_ - cost / 2
                 e["net"] += tot
                 day += tot * w / 100
-                ops.append((k, e["t"], t_ex, e["net"]))
+                ops.append((k, e["t"], t_out, e["net"]))
                 del pos[k]
-        cand = sorted(((r.F7, k) for k, r in info.items() if k not in pos and r.F7 >= enter and r.VM >= MIN_SPOT_VOL
+        cand = sorted(((r[sig], k) for k, r in info.items() if k not in pos and r[sig] >= enter and r.VM >= MIN_SPOT_VOL
                        and r.age >= MIN_DAYS), reverse=True)
-        for _, k in cand[: slots - len(pos)]:
+        for _, k in cand[: free if wait else slots - len(pos)]:    # con espera, el cupo que sale hoy se usa mañana
             ts, d = rows[k]
-            j = np.searchsorted(ts, t_ex, "left")
-            if j >= len(ts) or ts[j] - t_ex > 2 * B.H:
+            t_in = when(k, t, nxt, "rich") if wait else t_ex
+            if t_in is None:
+                continue
+            j = np.searchsorted(ts, t_in, "left")
+            if j >= len(ts) or ts[j] - t_in > 2 * B.H:
                 continue
             x = d.iloc[j]
             pos[k] = {"t": int(ts[j]), "S": x.S, "P": x.P, "ref": x.P, "val": 0.0, "net": -cost / 2}
@@ -162,10 +191,48 @@ def simulate(data, slots, enter, lev, leave=None, neg=None, cost=None, offset=0)
     return s, pd.DataFrame(ops, columns=["sym", "t_ms", "out_ms", "net"]), float(((eq.cummax() - eq) / eq.cummax()).max() * 100)
 
 
+def main_v2(data):
+    """Entrada y salida mejoradas; mismo gate de §2 más el techo de capacidad ya medido."""
+    data = {k: add_v2(d) for k, d in data.items()}
+    rows, series = [], {}
+    for lab, fee in (("0,10 %", SPOT_FEE), ("0", 0.0)):
+        for name, v in {"V1 con dividendos neutros": {}, **VARS2}.items():
+            v = dict(v)
+            cost = rt_cost(fee, v.pop("maker", 0.0))
+            for slots in SLOTS2:
+                for lev in LEVS2:
+                    runs = [simulate(data, slots, 6.0, lev, leave=1.0, cost=cost, offset=o, **v) for o in range(0, 28, 7)]
+                    s = pd.concat([r[0] for r in runs], axis=1).mean(axis=1)
+                    lo, hi = ST.boot_ci(s.groupby(s.index // 7).sum())
+                    q, ops = ST.quarters(s, 30), pd.concat([r[1] for r in runs])
+                    dd, rec = float(np.mean([x[2] for x in runs])), s[s.index >= ST.Q0 // ST.DAY].mean() * 30
+                    ok = s.mean() * 30 >= 0.4 and lo > 0 and dd <= 3 and (q > 0).mean() >= .75 and rec > 0
+                    rows.append({"variante": name, "com. spot": lab, "cupos": slots, "lev": lev, "costo %": cost, "%/mes": s.mean() * 30,
+                                 "IC lo": lo, "IC hi": hi, "Q %/mes": rec, "caída %": dd, "trim +": f"{(q > 0).sum()}/{len(q)}",
+                                 "ops": len(ops) / len(runs), "neto op %": ops.net.mean(),
+                                 "días med": ((ops.out_ms - ops.t_ms) / ST.DAY).median(), "pasa": "sí" if ok else "no"})
+                    series[(name, lab, slots, lev)] = s
+    t = pd.DataFrame(rows)
+    dec, inf = t[t["com. spot"] == "0,10 %"].drop(columns="com. spot"), t[t["com. spot"] == "0"].drop(columns="com. spot")
+    won = (dec[dec.variante != "V1 con dividendos neutros"].pasa == "sí").any()
+    today = datetime.now(timezone.utc).strftime("%Y%m%d")
+    L = [f"# Carry de acciones v2: mejor entrada y salida — {today}", "", "Pre-registro: `reports/prereg_salidas_20261228.md` §5.", "",
+         "## Comisión spot 0,10 % (decide)", "", ST.md(dec), "", "## Comisión spot 0 % (informativa)", "", ST.md(inf), "",
+         "## Frente a las alternativas (tasas públicas del 2026-12-28)", "",
+         "- Simple Earn flexible en USDT: 1,56 % anual por encima de 200 USD (4,56 % hasta 200), es decir ~0,13 %/mes.",
+         "- Préstamo de USDT en margin (VIP 0): 0,0106 % diario, 3,9 % anual. Una operación E1 cobra ~5,7 % anual bruto y ~3,0 % "
+         "después de costos; E3, ~4,0 %. Apalancar el spot con USDT prestado resta con E1 y queda en cero con E3.", "",
+         f"**Veredicto: {'pasa' if won else 'no pasa'}.**"]
+    (ROOT / "reports" / f"equity_carry_v2_{today}.md").write_text("\n".join(L) + "\n", encoding="utf-8")
+    pd.to_pickle(series, ROOT / "cache" / "equity_carry_v2_daily.pkl")
+    print("\n".join(L))
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--fetch", action="store_true")
+    ap.add_argument("--v2", action="store_true")
     a = ap.parse_args()
     if a.fetch:
         return fetch_books()
@@ -186,6 +253,8 @@ def main():
         data[perp] = d
     start = min(d.index[0] for d in data.values())
     print(f"{len(data)} pares útiles, {len(bad)} fuera", flush=True)
+    if a.v2:
+        return main_v2(data)
     # descriptivo: basis en semana, fin de semana y saltos
     desc = []
     for k, d in data.items():
