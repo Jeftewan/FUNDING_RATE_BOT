@@ -76,9 +76,9 @@ def test_solo_alpha_con_prediccion_positiva_y_encendido(monkeypatch):
         assert r == (None, None, False) and not calls
 
 
-def test_nace_apagado(monkeypatch):
+def test_encendido_por_defecto(monkeypatch):
     monkeypatch.delenv("TAIL_PENALTY", raising=False)
-    assert TR.enabled() is False
+    assert TR.enabled() is True
 
 
 def test_sin_velas_no_falla_y_se_marca(monkeypatch):

@@ -42,7 +42,7 @@ seguros SL/venta límite Kyber, rebalanceo spot→margen. Usuarios = inversores 
   pasa de −1.12 a **+1.29 %/mes**. Usar `scripts/exit_study.py` como base; `engine_v2` sin rebalanceo exagera SL y ADL. Aún
   subestima: los ADL reales cayeron en desplomes de 67–91 %.
 - **Castigo por desplome** (`analysis/tail_risk.py`, `score − 458·P`): baja el peor 1 % un 24.8 % (el gate pedía 25) sin costo en C
-  → código listo, `TAIL_PENALTY=0`. Reabrir el short tras un ADL, vender todo tras el SL y vedas por token no pasan.
+  → no pasa, pero **encendido por decisión del usuario** (`TAIL_PENALTY=0` lo apaga). Ordena y avisa; no bloquea. Reabrir el short tras un ADL, vender todo tras el SL y vedas por token no pasan.
 - Consenso v1 se mantiene; a igual capital su sizing aporta 0.08 pp por operación (lo demás es apostar más).
 - Modelo: **no re-entrenar** (M2–M4 no ganan en cartera); score bien calibrado (31 % de filas ≥ 70).
 - No pasan: carry de acciones tokenizadas (con señal de 30 d, +0.13…+0.22 %/mes; gate 0.4) y tendencia (guías, Donchian, momentum).

@@ -3,8 +3,8 @@
 Logística de scripts/tail_hazard_study.py exportada a models/tail_risk.json (`--export`). Solo stdlib.
 Mismos factores que `features_at` del estudio; la paridad la vigila tests/test_tail_risk.py.
 Solo tokens Alpha: es donde el spot queda desnudo si Binance cierra el short (ADL).
-Interruptor: TAIL_PENALTY=1 lo enciende. Nace apagado: en reports/exit_study_20261228.md bajó la pérdida del
-peor 1 % un 24,8 % y el criterio pedía 25 %.
+Encendido por decisión del usuario (2026-12-28): en reports/exit_study_20261228.md bajó la pérdida del peor 1 %
+un 24,8 % y el criterio pedía 25 %. Se apaga con TAIL_PENALTY=0.
 """
 import json
 import logging
@@ -25,7 +25,7 @@ _lock = threading.Lock()
 
 
 def enabled() -> bool:
-    return os.getenv("TAIL_PENALTY", "0").strip() == "1" and _load() is not None
+    return os.getenv("TAIL_PENALTY", "1").strip() == "1" and _load() is not None
 
 
 def _load():

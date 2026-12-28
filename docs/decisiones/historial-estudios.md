@@ -19,7 +19,7 @@ toda caída ≥ 30 % en 4 h (en real, 2 de 9). Las cifras de cola, H1–H4 y M2�
 
 | Estudio | Resultado | Decisión |
 |---|---|---|
-| Castigo ajustado (`score − 458·P`) | Peor 1 % de −20,5 a −15,4: 24,8 % menos (pedía 25); sin BULLA, 18 %. C +0,13, Q −0,06 pp; caída Q 1,16 → 0,34 | No pasa por 0,2 puntos: código listo y **apagado** (`TAIL_PENALTY`) |
+| Castigo ajustado (`score − 458·P`) | Peor 1 % de −20,5 a −15,4: 24,8 % menos (pedía 25); sin BULLA, 18 %. C +0,13, Q −0,06 pp; caída Q 1,16 → 0,34 | No pasa por 0,2 puntos; **encendido por decisión del usuario** (`TAIL_PENALTY=0` lo apaga) |
 | Tras ADL: reabrir el short (A1, A1b, A2) | −0,03 a +0,01 pp/mes, IC incluye 0; el peor 1 % empeora | No pasa: se vende ya |
 | Tras SL: vender todo (S1), límite a 1,5 % (S2) | 0,00 pp/mes | No pasa: 4 tramos × 10 min |
 | Veda, tope y medio tamaño por token (R1–R3) | Q −0,09 a −0,20 pp; peor 1 % solo 7–14 % mejor | No pasa |
