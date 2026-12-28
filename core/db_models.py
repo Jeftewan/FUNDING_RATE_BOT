@@ -377,6 +377,23 @@ class MarketFeatureSnapshot(db.Model):
     )
 
 
+class MarginInventorySnapshot(db.Model):
+    """Préstamo de margin disponible por hora en activos con funding ≤ 0 (exchanges/margin_recorder.py)."""
+    __tablename__ = "margin_inventory_snapshots"
+
+    id = db.Column(db.Integer, primary_key=True)
+    symbol = db.Column(db.String(20), nullable=False)
+    ts_hour = db.Column(db.BigInteger, nullable=False)   # inicio de la hora UTC (epoch s)
+    funding_rate_est = db.Column(db.Float)
+    borrowable_usd = db.Column(db.Float)
+    daily_interest = db.Column(db.Float)                 # fracción por día, VIP 0
+
+    __table_args__ = (
+        db.UniqueConstraint("symbol", "ts_hour", name="uq_mis_symbol_hour"),
+        db.Index("idx_mis_ts_hour", "ts_hour"),
+    )
+
+
 class ScoreSnapshot(db.Model):
     """Rolling score history per opportunity.
 

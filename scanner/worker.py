@@ -1108,6 +1108,19 @@ class ScannerWorker:
             log.warning(f"Market feature storage failed (non-critical): {e}")
             if hour is not None and self._mf_hour == hour:
                 self._mf_hour = None
+        self._record_margin()
+
+    def _record_margin(self):
+        """Préstamo de margin disponible (estudio del carry inverso, sin órdenes). Nunca lanza."""
+        from exchanges import margin_recorder as mr
+        if not mr.enabled():
+            return
+        try:
+            with self._flask_app.app_context():
+                from core.database import db
+                log.info(f"Margin: {mr.record(db, self.exchange_manager)} activos registrados")
+        except Exception as e:
+            log.warning(f"Registro de margin falló (no crítico): {e}")
 
     # ── Consenso de analistas por oportunidad ─────────────────
 
