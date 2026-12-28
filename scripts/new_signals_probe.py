@@ -80,7 +80,7 @@ def main():
     t_lo = pd.to_datetime(mf["ts_hour"].min(), unit="s", utc=True)
     # Filas de features SIN filtrar por label H30 (ml_v2_rows lo exige → sesgo a salidas tempranas).
     import attribution_study as att
-    rows = mb.dedupe_columns(pd.read_pickle(mb.FEAT_CACHE))
+    rows = mb.dedupe_columns(pd.read_pickle(mb.FEAT_CACHE)).dropna(subset=["net_frac"])
     rows = rows[rows["t"] >= t_lo].copy()
     lt = rows["symbol"].map(att.alpha_listing())
     alpha = lt.notna() & (lt <= rows["t"]) & (rows["has_spot"] == 0)

@@ -2,14 +2,15 @@
 """Motor v2: universo sin supervivencia + ADL — LOCAL, read-only. Plan rentabilidad v2, Fase A.
 
     python -u scripts/engine_v2.py --fetch        # velas 1m (perp, MARK, on-chain) de los candidatos Alpha BSC
-    python -u scripts/engine_v2.py --fetch-dec SYM[,SYM]  # velas 1m diarias de dic-2026 (calibración BULLA)
+    python -u scripts/engine_v2.py --run          # simulación con la política de prod → cache/engine_v2.pkl
 
 Universo: símbolos Alpha BSC (incluye `offline`/`fullyDelisted` de `alpha_tokens.json`) con candidatos del modelo
-(`ml_v2_rows`, p_prod > 0) desde 2025-10; meses con candidatos + el siguiente (hold ≤ 30 d), hasta 2026-11.
+(`cand_rows`, p_prod > 0) desde 2025-10; meses con candidatos + el siguiente (hold ≤ 30 d), hasta hoy.
 """
 import argparse
 import io
 import sys
+import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -22,16 +23,17 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 import _exec_engine as E  # noqa: E402
 
-FIRST, LAST = "2025-10", "2026-11"
-ROWS = ROOT / "cache" / "binance" / "ml_v2_rows.pkl"
+FIRST = "2025-10"
+LAST = pd.Timestamp.now("UTC").strftime("%Y-%m")
+CAND = ROOT / "cache" / "binance" / "cand_rows.pkl"
 
 
 def universe() -> dict:
-    """símbolo → meses a bajar."""
+    """símbolo → meses a bajar. Candidatos con o sin label: las entradas recientes también cuentan."""
     import joblib
     from analysis.ml_features import FEATURE_NAMES
     ids = E.alpha_tokens()
-    df = pd.read_pickle(ROWS)
+    df = pd.read_pickle(CAND)
     df = df[(df.alpha == 1) & df.symbol.isin(ids.keys())].copy()
     df["p"] = joblib.load(ROOT / "models" / "scoring_model.joblib")["model"].predict(df[FEATURE_NAMES].to_numpy())
     df = df[df.p > 0]
@@ -48,20 +50,29 @@ def universe() -> dict:
 
 
 def fetch(workers=6):
+    """Velas 1m que faltan: meses cerrados por archivo mensual, mes en curso por archivos diarios."""
     uni, ids = universe()
-    todo = [(s, k, m) for s, ms in uni.items() for m in ms for k in ("alpha", "perp", "mark")
-            if not (E.KL_DIR / k / f"{s}-{m}.npz").exists()]
+    jobs = [(s, k, m) for s, ms in uni.items() for m in ms for k in ("alpha", "perp", "mark")]
+    todo = []
+    for s, k, m in jobs:
+        f = E.KL_DIR / k / f"{s}-{m}.npz"
+        old_h = (time.time() - f.stat().st_mtime) / 3600 if f.exists() else 1e9
+        if (m == LAST and old_h > 12) or (m != LAST and (not f.exists() or E._stale(f, m))):
+            todo.append((s, k, m))
     print(f"{len(uni)} símbolos, {sum(map(len, uni.values()))} símbolo-meses, {len(todo)} archivos por bajar", flush=True)
     done = 0
 
     def one(j):
         nonlocal done
         try:
-            E.month_bars(*j, ids=ids)
+            if j[2] == LAST:
+                current_month(*j, ids=ids)
+            else:
+                E.month_bars(*j, ids=ids)
         except Exception as e:  # noqa: BLE001 — un archivo roto no frena la descarga
             print("error", j, e, flush=True)
         done += 1
-        if done % 200 == 0:
+        if done % 50 == 0:
             print(f"  {done}/{len(todo)}", flush=True)
 
     with ThreadPoolExecutor(workers) as ex:
@@ -69,30 +80,24 @@ def fetch(workers=6):
     print("listo:", len(E.cached_symbols()), "símbolos con alpha+perp", flush=True)
 
 
-def fetch_dec(symbols, month="2026-12"):
-    """Velas 1m de un mes en curso: perp/mark desde los zips diarios; on-chain desde la API Alpha."""
-    ids = E.alpha_tokens()
-    p = pd.Period(month, "M")
-    days = pd.date_range(p.start_time, min(p.end_time, pd.Timestamp.utcnow().tz_localize(None) - pd.Timedelta(days=1)), freq="D")
-    for sym in symbols:
-        for kind, path in (("perp", "futures/um/daily/klines"), ("mark", "futures/um/daily/markPriceKlines")):
-            rows = []
-            for d in days:
-                pair = f"{sym}USDT"
-                r = E._get(f"{E.VISION}/data/{path}/{pair}/1m/{pair}-1m-{d:%Y-%m-%d}.zip", timeout=120)
-                if r is None:
-                    continue
-                with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
-                    raw = zf.read(zf.namelist()[0]).decode()
-                rows += [ln.split(",")[:5] for ln in raw.splitlines() if ln and ln[0].isdigit()]
-            a = np.array(rows, dtype=float) if rows else np.empty((0, 5))
-            out = E.KL_DIR / kind / f"{sym}-{month}.npz"
-            out.parent.mkdir(parents=True, exist_ok=True)
-            np.savez_compressed(out, a=a)
-            print(sym, kind, len(a), flush=True)
+def current_month(sym, kind, month=LAST, ids=None):
+    """Velas 1m del mes en curso: perp/mark desde los zips diarios de vision; on-chain desde la API Alpha."""
+    if kind == "alpha":
         a = E._alpha_month(ids[sym]["alphaId"], month) if sym in ids else np.empty((0, 5))
-        np.savez_compressed(E.KL_DIR / "alpha" / f"{sym}-{month}.npz", a=a)
-        print(sym, "alpha", len(a), flush=True)
+    else:
+        path = {"perp": "klines", "mark": "markPriceKlines"}[kind]
+        p, pair, rows = pd.Period(month, "M"), f"{sym}USDT", []
+        for d in pd.date_range(p.start_time, min(p.end_time, pd.Timestamp.now("UTC").tz_localize(None)), freq="D"):
+            r = E._get(f"{E.VISION}/data/futures/um/daily/{path}/{pair}/1m/{pair}-1m-{d:%Y-%m-%d}.zip", timeout=120)
+            if r is None:
+                continue
+            with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+                raw = zf.read(zf.namelist()[0]).decode()
+            rows += [ln.split(",")[:5] for ln in raw.splitlines() if ln and ln[0].isdigit()]
+        a = np.array(rows, dtype=float) if rows else np.empty((0, 5))
+    out = E.KL_DIR / kind / f"{sym}-{month}.npz"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(out, a=a)
 
 
 # ── Política de prod y variantes de ADL ────────────────────────────────
@@ -106,12 +111,12 @@ def prod_var(d=None, lev=1.0, rebal=None, wait=True):
     import profit_study as PS
     from dataclasses import replace
     pol = replace(PS.BASE_POL, th_x=0.0, win_x=2880, adl_drop=d, wait=wait)
-    return PS.Var(f"prod D={d}", pol, lev=lev, k_neg=3, rebal=rebal)
+    return PS.Var(f"prod D={d}", pol, lev=lev, k_neg=3, rebal=rebal, mtm=True)
 
 
 def run(workers):
     import profit_study as PS
-    PS.MONTHS = [str(pd.Period(FIRST, "M") + k) for k in range(14)]   # 2025-10 → 2026-11
+    PS.MONTHS = [str(m) for m in pd.period_range(FIRST, LAST, freq="M")]
     vs = [prod_var(d) for d in D_SET]
     df = PS.run(vs, SIZES, workers)
     df.to_pickle(OUT)
@@ -213,7 +218,6 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--fetch", action="store_true")
-    ap.add_argument("--fetch-dec", default=None)
     ap.add_argument("--run", action="store_true")
     ap.add_argument("--calibrate", action="store_true")
     ap.add_argument("--report", action="store_true")
@@ -221,8 +225,6 @@ def main():
     a = ap.parse_args()
     if a.fetch:
         fetch(a.workers)
-    if a.fetch_dec:
-        fetch_dec([s.strip().upper() for s in a.fetch_dec.split(",")])
     if a.calibrate:
         c = calibrate()
         c.to_pickle(ROOT / "cache" / "engine_v2_calib.pkl")

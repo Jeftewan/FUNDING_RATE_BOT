@@ -30,7 +30,7 @@ def test_k_labels_k2_matches_h30():
     fr = pd.DataFrame({"symbol": "X", "rate": rng.normal(0.0002, 0.0004, n), "interval_hours": 8,
                        "funding_ts": np.arange(n, dtype=np.int64) * 8 * 3_600_000})
     a = cst.k_labels(fr, k=2).set_index("funding_ts")
-    b = ml_v2.h30_labels(fr).set_index("funding_ts")
+    b = ml_v2.h30_labels(fr, k=2).set_index("funding_ts")
     assert np.allclose(a["fund_K"], b["fund_H30"], equal_nan=True)
     assert np.allclose(a["hold_K"], b["hold_H30"], equal_nan=True)
     k3 = cst.k_labels(fr, k=3).set_index("funding_ts")

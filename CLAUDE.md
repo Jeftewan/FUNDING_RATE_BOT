@@ -105,7 +105,6 @@ python scripts/position_forensics.py --pos N --railway [--report]   # ¿PnL real
 python scripts/settle_position.py --pos N [--with-partials|--fills] --railway [--apply]
 railway ... -p 7dc7767e-983c-45a6-afc0-be5210dee632 -e production -s <servicio>
 ```
-Salidas largas de scripts → `ctx_execute` (context-mode); solo entra la cifra derivada.
 
 ## Mapa de docs
 | Tema | Archivo |
@@ -121,4 +120,4 @@ Salidas largas de scripts → `ctx_execute` (context-mode); solo entra la cifra 
 - Supuestos explícitos; si algo es ambiguo, preguntar. Lo mínimo que resuelve; sin abstracciones especulativas.
 - Cambios quirúrgicos: cada línea cambiada responde al pedido; no "mejorar" código vecino.
 - Criterio de verificación por paso; tests o syntax check antes de dar algo por hecho.
-- Al cerrar un cambio: actualizar este archivo (≤ 200 líneas) y el doc del tema.
+- Al cerrar un cambio: actualizar el doc del tema. Aquí solo cambian las reglas, la configuración y las decisiones vigentes.

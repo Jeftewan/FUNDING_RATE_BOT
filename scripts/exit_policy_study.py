@@ -74,7 +74,7 @@ def policy_labels(fr: pd.DataFrame, keys: pd.DataFrame) -> pd.DataFrame:
 
 
 def main():
-    df = mb.dedupe_columns(pd.read_pickle(mb.FEAT_CACHE))
+    df = mb.dedupe_columns(pd.read_pickle(mb.FEAT_CACHE)).dropna(subset=["net_frac"])
     t_max = df["t"].max()
     holdout_start = (t_max - timedelta(days=mb.HOLDOUT_DAYS)).floor("D")
     wf_start = (holdout_start - pd.DateOffset(months=mb.WF_MONTHS)).floor("D")

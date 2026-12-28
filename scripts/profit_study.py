@@ -43,9 +43,11 @@ from _exec_engine import Pol  # noqa: E402
 from analysis import signals as SIG  # noqa: E402
 
 ROWS = ROOT / "cache" / "binance" / "ml_v2_rows.pkl"
+CAND = ROOT / "cache" / "binance" / "cand_rows.pkl"    # ml_v2: mismas filas sin exigir label (incluye las recientes)
 OUT = ROOT / "cache" / "profit_study.pkl"
 MONTHS = [str(pd.Period("2025-10", "M") + k) for k in range(13)]
 GAS_USD = 0.05            # swap en BSC (≈ 200k gas); conservador
+MTM_TAIL = 240            # min de velas que se reservan para vender al cerrar a mercado
 REB_LAT = 3               # min: swap + depósito BSC → Binance antes de que el margen cuente
 PERP = E.PERP_COST
 REF_USD = 1000.0          # nocional de referencia (10k USD / 5 cupos a 1x)
@@ -68,6 +70,8 @@ class Var:
     cap_days: float = 30      # hold máximo
     tp_floor: float = None    # salida: basis de venta ≥ tp_floor con el funding en el piso (analysis/signals)
     floor_n: int = 1          # pagos liquidados desde la entrada que deben estar en el piso
+    mtm: bool = False         # entradas sin salida observada: cerrar a mercado al final de los datos (evita la
+                              # censura que dejaba fuera a las operaciones vivas del último mes)
 
 
 BASE_POL = Pol("P0", gap=15, win_x=1440, a_gap=10)
@@ -278,7 +282,7 @@ def candidates():
     import joblib
     from analysis.ml_features import FEATURE_NAMES
     syms = E.cached_symbols()
-    df = pd.read_pickle(ROWS)
+    df = pd.read_pickle(CAND if CAND.exists() else ROWS)
     df = df[df["symbol"].isin(syms.keys()) & (df["alpha"] == 1)].copy()
     bundle = joblib.load(ROOT / "models" / "scoring_model.joblib")
     df["p_prod"] = bundle["model"].predict(df[FEATURE_NAMES].to_numpy())
@@ -300,7 +304,7 @@ def work(job):
     rows = []
     for c in cand.itertuples():
         t = int(np.searchsorted(S.ts, int(c.funding_ts)))
-        if t < 10080 or t >= S.n - tail:
+        if t < 10080 or t >= S.n - (tail if not all(v.mtm for v in vs) else MTM_TAIL + 1440):
             continue
         daily = S.pc[t - 10080:t + 1:1440]
         vol7 = float(np.std(np.diff(np.log(daily)))) * 100 if len(daily) > 3 else np.nan
@@ -313,11 +317,15 @@ def work(job):
             key = (v.k_neg, v.min_days, v.cap_days)
             if (t, key) not in holds:
                 holds[(t, key)] = exit_minutes(S, t, *key)
-            hold = holds[(t, key)]
-            if hold is None or t + hold >= S.n - tail:
+            hold, cens, short = holds[(t, key)], False, False
+            if v.mtm:
+                cens = hold is None or t + hold >= S.n - MTM_TAIL
+                hold = S.n - MTM_TAIL - t if cens else hold
+                short = t + hold >= S.n - tail               # sin 8 d de velas detrás: vender sin espera larga
+            if hold is None or (not v.mtm and t + hold >= S.n - tail):
                 continue
             for usd in (sizes(v) if callable(sizes) else sizes):
-                r = lifecycle(S, t, usd, v, hold)
+                r = lifecycle(S, t, usd, replace(v, pol=replace(v.pol, win_x=30)) if short else v, hold)
                 if r is None:
                     continue
                 if (t, usd) not in fills:
@@ -325,7 +333,7 @@ def work(job):
                 f1m, fh = fills[(t, usd)]
                 out.append({"sym": sym, "vi": vi, "usd": usd, "t_ms": int(S.ts[t]), "p_prod": pp,
                             "fill1m": f1m, "fillh": fh,
-                            "daily": dr, "vol7": vol7, "rng24": rng24,
+                            "daily": dr, "vol7": vol7, "rng24": rng24, "cens": cens,
                             "in_ms": int(S.ts[r["t_in"]]), "out_ms": int(S.ts[min(r["t_out"], S.n - 1)]),
                             "a": S.a, "b": S.b, **{k: r[k] for k in ("net", "entry", "exit", "fund", "frac",
                                                                         "case", "reb", "gas")}})
