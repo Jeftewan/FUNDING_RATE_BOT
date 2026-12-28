@@ -8,6 +8,13 @@ import time
 
 MIN_DAYS = 1 / 24          # menos de 1 h: el anualizado no significa nada
 BASIS_MAX_AGE_S = 3 * 3600
+LUCK_PCT = 20.0            # PnL de precio ≥ +20 % del capital = excepcional, no repetible (JCT #46, PIEVERSE #64)
+
+
+def is_exceptional(price_pnl, capital) -> bool:
+    """True si el PnL de precio es tan alto frente al capital que no refleja la estrategia."""
+    return bool(price_pnl and capital and float(capital) > 0
+                and float(price_pnl) / float(capital) * 100 >= LUCK_PCT)
 
 
 def position_return(net, capital, days) -> dict:

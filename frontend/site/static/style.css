@@ -1538,5 +1538,7 @@ body.no-scroll { overflow: hidden; }
 .report-table th, .report-table td { padding: 5px 6px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .report-table th:nth-child(-n+3), .report-table td:nth-child(-n+3) { text-align: left; }
 .report-table th { color: var(--text-secondary); font-weight: 600; }
+.report-breakdown { max-width: 420px; }
+.report-breakdown th:nth-child(2), .report-breakdown td:nth-child(2) { text-align: right; }
 .hist-roc { font-size: 11px; font-weight: 600; margin-left: 4px; opacity: .9; }
 .exec-note.exec-warn { color: var(--text-primary); background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.35); }

@@ -3029,29 +3029,76 @@ const usd = (v, sign = false) => v == null ? '—'
   : `${v < 0 ? '-' : (sign && v > 0 ? '+' : '')}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const pct = (v, d = 2, sign = true) => v == null ? '—' : `${sign && v > 0 ? '+' : ''}${v.toFixed(d)}%`;
 
-function capitalNote(c) {
-  if (c.source === 'deployed') return 'estimado: capital desplegado';
-  const base = `inicio ${usd(c.start)} · fin ${usd(c.end)}`;
-  return c.estimated ? `${base} (${c.filled_days}/${c.days} días estimados)` : base;
+// Textos del informe: los mismos en la vista previa y en el PDF, sin jerga.
+function reportStartLabel(c) {
+  if (c.source === 'deployed') return 'Capital invertido en promedio';
+  return c.start_estimated ? 'Capital inicial (estimado)' : 'Empezaste el mes con';
+}
+
+function reportKpis(R) {
+  const n = R.pnl.net, y = R.month.slice(0, 4);
+  return [
+    { label: reportStartLabel(R.capital), value: usd(R.capital.start),
+      sub: R.capital.source === 'deployed' ? 'sin registro diario' : R.capital.start_estimated ? 'según el registro más cercano'
+        : `${R.partial_month ? 'hoy' : 'al cierre'}: ${usd(R.capital.end)}`, v: null },
+    { label: n < 0 ? 'Perdiste' : 'Ganaste', value: usd(Math.abs(n)), sub: 'después de comisiones', v: n },
+    { label: 'Rentabilidad del mes', value: pct(R.return_pct), sub: 'sobre el capital inicial', v: R.return_pct },
+    { label: `En lo que va de ${y}`, value: pct(R.ytd.return_pct),
+      sub: usd(R.ytd.net, true) + (R.ytd.estimated ? ' · estimado' : ''), v: R.ytd.return_pct },
+  ];
+}
+
+function reportBreakdown(R) {
+  return [['Cobros por financiación (funding)', R.pnl.funding], ['Compra y venta (diferencia de precios)', R.pnl.price],
+    ['Comisiones', R.pnl.fees], [R.pnl.net < 0 ? 'Pérdida del mes' : 'Ganancia del mes', R.pnl.net]];
 }
 
 function reportSummary(R) {
-  const parts = [`En ${monthLabel(R.month).toLowerCase()}${R.partial_month ? ' (mes en curso, ' + R.days.toFixed(0) + ' días)' : ''} `
-    + `el capital promedio de ${usd(R.capital.avg)} generó ${usd(R.pnl.net, true)} netos`
-    + (R.return_pct != null ? ` (${pct(R.return_pct)}; ${pct(R.return_ann_pct, 1)} anualizado).` : '.')];
-  if (R.n_positions) parts.push(`Se mantuvieron ${R.n_positions} posiciones; ${R.n_closed} se cerraron en el mes`
-    + (R.win_rate_pct != null ? ` (${R.win_rate_pct.toFixed(0)} % con ganancia).` : '.'));
-  if (R.ytd.return_pct != null) parts.push(`Acumulado del año: ${usd(R.ytd.net, true)} (${pct(R.ytd.return_pct)}).`);
-  return parts.join(' ');
+  const s = [];
+  if (R.n_positions) {
+    const won = Math.round(R.n_closed * (R.win_rate_pct || 0) / 100);
+    s.push(`${R.partial_month ? `Mes en curso (${R.days.toFixed(0)} días). ` : ''}Tuviste ${R.n_positions} ${R.n_positions === 1 ? 'posición' : 'posiciones'}`
+      + (R.n_closed ? ` y cerraste ${R.n_closed}: ${won} con ganancia y ${R.n_closed - won} sin ganancia.` : '; no cerraste ninguna.'));
+  } else s.push('No tuviste posiciones este mes.');
+  for (const x of R.exceptional) {
+    s.push(`Incluye una operación excepcional: ${x.symbol} dejó ${usd(x.price, true)} en compra y venta. No esperes que se repita.`);
+  }
+  if (R.capital_change_unexplained != null) {
+    const d = R.capital_change_unexplained;
+    s.push(`Tu capital ${d > 0 ? 'subió' : 'bajó'} ${usd(Math.abs(d))} por algo distinto al resultado del mes, como un aporte, un retiro o un ajuste de saldo. `
+      + 'La rentabilidad no lo tiene en cuenta.');
+  }
+  for (const x of R.excluded) {
+    s.push(`No se cuenta un cobro de ${usd(x.usd)} en ${x.symbol} (${x.date}), ni en el mes ni en el año: es un registro erróneo.`);
+  }
+  return s.join(' ');
 }
 
 function reportExpectationText(R) {
   const e = R.expectation;
-  let s = 'Expectativa próximos 30 días: ' + (e.next_30d_usd != null
-    ? `${usd(e.next_30d_usd, true)} (${pct(e.next_30d_pct)} del capital) según el modelo para las ${e.positions_with_outlook} posiciones abiertas`
-    : 'sin posiciones abiertas con predicción del modelo');
-  if (e.own_range_pct) s += ` · rango propio de ${e.own_range_pct.months} meses: ${pct(e.own_range_pct.min)} a ${pct(e.own_range_pct.max)} (mediana ${pct(e.own_range_pct.median)})`;
-  return s + '.';
+  let s = 'Próximos 30 días: ' + (e.next_30d_usd != null
+    ? `el modelo estima ${usd(e.next_30d_usd, true)} (${pct(e.next_30d_pct)} de tu capital) con ${e.positions_with_outlook === 1 ? 'la posición abierta' : `las ${e.positions_with_outlook} posiciones abiertas`}. Es una estimación, no una garantía.`
+    : 'no hay posiciones abiertas con estimación del modelo.');
+  const o = e.own_range_pct;
+  if (o) s += o.months === 1 ? ` Tu mes anterior con actividad rindió ${pct(o.median)}.`
+    : ` En tus últimos ${o.months} meses con actividad, la rentabilidad mensual estuvo entre ${pct(o.min)} y ${pct(o.max)}.`;
+  return s;
+}
+
+function reportMethodNote(R) {
+  const c = R.capital;
+  return 'Cómo se calcula: rentabilidad = resultado del mes / '
+    + (c.source === 'deployed' ? 'capital invertido en promedio, porque no hay registro diario de tu capital. '
+      : 'capital con el que empezaste el mes' + (c.start_estimated ? ' (estimado con el registro más cercano). ' : '. '))
+    + 'El acumulado del año encadena los meses. Los cobros cuentan el día en que se pagan; la compra y venta, al cerrar la posición. '
+    + 'A 1x, cerca de la mitad del capital compra el token y la otra mitad respalda el short. '
+    + 'Los resultados pasados no garantizan los futuros.';
+}
+
+function reportOpenText(R) {
+  if (R.open_now.unrealized_price_pnl == null) return '';
+  return `Posiciones abiertas hoy: ${R.open_now.count} (${usd(R.open_now.capital)}). Si las cerraras ahora, la compra y venta dejaría `
+    + `${usd(R.open_now.unrealized_price_pnl, true)}; no está incluido arriba.`;
 }
 
 function renderReportPreview(R) {
@@ -3061,19 +3108,17 @@ function renderReportPreview(R) {
     <td>${pct(p.roc_pct)}</td></tr>`).join('');
   return `
     <div class="earnings-kpis report-kpis">
-      <div class="kpi-card"><div class="kpi-label">Capital promedio</div><div class="kpi-value">${usd(R.capital.avg)}</div>
-        <div class="kpi-sub">${capitalNote(R.capital)}</div></div>
-      <div class="kpi-card ${cls(R.pnl.net)}"><div class="kpi-label">Ganancia neta</div><div class="kpi-value">${usd(R.pnl.net, true)}</div>
-        <div class="kpi-sub">funding ${usd(R.pnl.funding, true)} · precio ${usd(R.pnl.price, true)} · fees ${usd(R.pnl.fees, true)}</div></div>
-      <div class="kpi-card ${cls(R.return_pct)}"><div class="kpi-label">Rentabilidad del mes</div><div class="kpi-value">${pct(R.return_pct)}</div>
-        <div class="kpi-sub">${pct(R.return_ann_pct, 1)} anualizado</div></div>
-      <div class="kpi-card ${cls(R.ytd.return_pct)}"><div class="kpi-label">Acumulado ${R.month.slice(0, 4)}</div><div class="kpi-value">${pct(R.ytd.return_pct)}</div>
-        <div class="kpi-sub">${usd(R.ytd.net, true)}</div></div>
+      ${reportKpis(R).map(k => `<div class="kpi-card ${cls(k.v)}"><div class="kpi-label">${k.label}</div><div class="kpi-value">${k.value}</div>
+        <div class="kpi-sub">${k.sub}</div></div>`).join('')}
     </div>
+    <div class="report-table-wrap"><table class="report-table report-breakdown"><thead><tr><th>De dónde salió</th><th>USD</th></tr></thead><tbody>
+      ${reportBreakdown(R).map(([l, v], i, a) => `<tr><td>${i === a.length - 1 ? `<b>${l}</b>` : l}</td><td>${i === a.length - 1 ? `<b>${usd(v, true)}</b>` : usd(v, true)}</td></tr>`).join('')}
+    </tbody></table></div>
     <p class="report-summary">${escapeHtml(reportSummary(R))}</p>
-    ${R.open_now.unrealized_price_pnl != null ? `<p class="report-note">Abiertas ahora: ${R.open_now.count} (${usd(R.open_now.capital)}). No realizado a mercado (precio − fee de salida): ${usd(R.open_now.unrealized_price_pnl, true)}, no incluido arriba.</p>` : ''}
+    ${reportOpenText(R) ? `<p class="report-note">${escapeHtml(reportOpenText(R))}</p>` : ''}
     <p class="report-note">${escapeHtml(reportExpectationText(R))}</p>
-    ${rows ? `<div class="report-table-wrap"><table class="report-table"><thead><tr><th>Símbolo</th><th>Apertura</th><th>Cierre</th><th>Capital</th><th>Días</th><th>Neto mes</th><th>Rent.</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}`;
+    <p class="report-note">${escapeHtml(reportMethodNote(R))}</p>
+    ${rows ? `<div class="report-table-wrap"><table class="report-table"><thead><tr><th>Símbolo</th><th>Apertura</th><th>Cierre</th><th>Invertido</th><th>Días</th><th>Resultado</th><th>Rent.</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}`;
 }
 
 function _loadScript(src) {
@@ -3139,18 +3184,13 @@ function buildReportPdf(R) {
   doc.setTextColor(255); doc.setFont('helvetica', 'bold'); doc.setFontSize(18);
   doc.text('basyo', M, 13);
   doc.setFontSize(11); doc.setFont('helvetica', 'normal');
-  doc.text(T('Informe mensual de rentabilidad - ' + monthLabel(R.month) + (R.partial_month ? ' (parcial)' : '')), M, 21);
+  doc.text(T('Informe mensual - ' + monthLabel(R.month) + (R.partial_month ? ' (parcial)' : '')), M, 21);
   doc.setFontSize(8);
   doc.text(T(`Inversor: ${R.investor.email}`), W - M, 13, { align: 'right' });
   doc.text(T(`Generado: ${R.generated_at.slice(0, 16).replace('T', ' ')} UTC`), W - M, 21, { align: 'right' });
 
   // KPIs
-  const kpis = [
-    ['Capital promedio', usd(R.capital.avg), capitalNote(R.capital).replace(' · ', ' / '), null],
-    ['Ganancia neta', usd(R.pnl.net, true), `${R.n_positions} posiciones`, R.pnl.net],
-    ['Rentabilidad del mes', pct(R.return_pct), `${pct(R.return_ann_pct, 1)} anualizado`, R.return_pct],
-    [`Acumulado ${R.month.slice(0, 4)}`, pct(R.ytd.return_pct), usd(R.ytd.net, true), R.ytd.return_pct],
-  ];
+  const kpis = reportKpis(R).map(k => [k.label, k.value, k.sub, k.v]);
   const bw = (W - 2 * M - 9) / 4;
   kpis.forEach(([lab, val, sub, v], i) => {
     const x = M + i * (bw + 3), y0 = 36;
@@ -3170,9 +3210,8 @@ function buildReportPdf(R) {
   // Desglose
   doc.autoTable({
     startY: y, margin: { left: M, right: M, bottom: 20 }, theme: 'plain', styles: { fontSize: 8.5, cellPadding: 1.2 },
-    head: [['Desglose del mes', 'USD']], headStyles: { fontStyle: 'bold', textColor: ink },
-    body: [['Funding cobrado', usd(R.pnl.funding, true)], ['PnL de precio (basis y slippage, al cierre)', usd(R.pnl.price, true)],
-      ['Comisiones (entrada y salida)', usd(R.pnl.fees, true)], ['Ganancia neta', usd(R.pnl.net, true)]].map(r => r.map(T)),
+    head: [['De dónde salió', 'USD']].map(r => r.map(T)), headStyles: { fontStyle: 'bold', textColor: ink },
+    body: reportBreakdown(R).map(([l, v]) => [T(l), T(usd(v, true))]),
     columnStyles: { 1: { halign: 'right' } },
     didParseCell: d => { if (d.section === 'body' && d.row.index === 3) d.cell.styles.fontStyle = 'bold'; },
     tableWidth: 100,
@@ -3181,7 +3220,7 @@ function buildReportPdf(R) {
 
   // Gráfica diaria
   const ch = (W - 2 * M) * 0.3;
-  doc.setFontSize(9); doc.setFont('helvetica', 'bold'); doc.text(T('Ganancia neta realizada por día (USD)'), M, y);
+  doc.setFontSize(9); doc.setFont('helvetica', 'bold'); doc.text(T('Resultado por día (USD)'), M, y);
   doc.setFont('helvetica', 'normal');
   doc.addImage(_reportChartImage(R), 'PNG', M, y + 2, W - 2 * M, ch);
   y += 2 + ch + 5;
@@ -3191,7 +3230,7 @@ function buildReportPdf(R) {
     doc.autoTable({
       startY: y, margin: { left: M, right: M, bottom: 20 }, styles: { fontSize: 7.5, cellPadding: 1.3 },
       headStyles: { fillColor: [17, 19, 24] },
-      head: [['Símbolo', 'Apertura', 'Cierre', 'Capital', 'Días', 'Funding', 'Precio', 'Fees', 'Neto mes', 'Rent.'].map(T)],
+      head: [['Símbolo', 'Apertura', 'Cierre', 'Invertido', 'Días', 'Cobros', 'Compra/venta', 'Comisiones', 'Resultado', 'Rent.'].map(T)],
       body: R.positions.map(p => [p.symbol, p.opened, p.closed || 'abierta', usd(p.capital), p.days_in_month,
         usd(p.funding, true), usd(p.price, true), usd(p.fees, true), usd(p.net, true), pct(p.roc_pct)].map(T)),
       columnStyles: Object.fromEntries([3, 4, 5, 6, 7, 8, 9].map(i => [i, { halign: 'right' }])),
@@ -3204,22 +3243,15 @@ function buildReportPdf(R) {
 
   // Expectativas
   const e = R.expectation;
-  const lines = [reportExpectationText(R).replace('Expectativa próximos 30 días: ', 'Próximos 30 días: '), 'Referencia: ' + e.reference];
-  if (R.open_now.unrealized_price_pnl != null) {
-    lines.push(`Posiciones abiertas hoy: ${R.open_now.count} (${usd(R.open_now.capital)}); resultado no realizado a mercado ${usd(R.open_now.unrealized_price_pnl, true)} (no incluido en el mes).`);
-  }
-  if (y > 255) { doc.addPage(); y = 20; }
-  doc.setFontSize(9); doc.setFont('helvetica', 'bold'); doc.setTextColor(...ink); doc.text('Expectativas', M, y);
+  const lines = [reportExpectationText(R), 'Como referencia, ' + e.reference];
+  if (reportOpenText(R)) lines.push(reportOpenText(R));
+  if (y > 245) { doc.addPage(); y = 20; }
+  doc.setFontSize(9); doc.setFont('helvetica', 'bold'); doc.setTextColor(...ink); doc.text(T('Qué esperar'), M, y);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); y += 4.5;
   lines.forEach(l => { const t = doc.splitTextToSize(T('- ' + l), W - 2 * M); doc.text(t, M, y); y += t.length * 4 + 0.8; });
 
   // Nota metodológica (pie de la primera página)
-  const note = 'Metodología: la rentabilidad se mide sobre el capital total (compra spot + margen del short); '
-    + 'solo el nocional cobra funding, por eso a 1x cerca de la mitad del capital genera el ingreso. '
-    + 'El funding se asigna por fecha de pago, las comisiones a la apertura y al cierre, y el PnL de precio al cierre. '
-    + (R.capital.source === 'deployed' ? 'Sin registro diario de capital: se usa el capital promedio desplegado en posiciones. '
-      : (R.capital.estimated ? `${R.capital.filled_days} de ${R.capital.days} días sin registro de capital se completan con el registro más cercano. ` : ''))
-    + 'Rentabilidades pasadas no garantizan resultados futuros; las expectativas son estimaciones del modelo.';
+  const note = reportMethodNote(R);
   doc.setPage(1);
   doc.setFontSize(7); doc.setTextColor(...mute);
   doc.text(doc.splitTextToSize(T(note), W - 2 * M), M, 282);

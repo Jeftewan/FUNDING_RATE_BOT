@@ -11,6 +11,22 @@ Orden: más reciente primero. Cada sección conserva el texto original.
 - Queda `scripts/position_forensics.py --pos N --railway` (skill `forense-posicion`). Informe:
   `reports/position_64_pieverse_20261228.md`.
 
+## Informe del inversor: rentabilidad sobre el capital inicial (2026-12-28, rama `feat/position-forensics`)
+
+- **Base** (`portfolio/reports.py`): neto del mes / capital al cierre del día anterior al 1; antes, el promedio del mes.
+  Sin registro previo → el más cercano, marcado estimado. El año encadena los meses. Dic (parcial): user 5 +1.36 %,
+  user 2 −11.15 %, user 4 +1.05 %.
+- **Aportes y retiros** no se registran: si el capital cambia > 5 % sin explicarse por la ganancia, el informe avisa y
+  no ajusta. No se estiman por saltos del capital diario: también los causan los cierres parciales (user 5, 5–10 dic).
+- **Dato erróneo**: posición manual #3 (M, Bitget, user 2) con un cobro de +22,388 USD sobre 700; daba +1,255 % en el
+  año. El informe descarta pagos > 10 % del capital de la posición y lo indica. La fila sigue en la DB.
+- **Excepcionales**: precio ≥ +20 % del capital (`portfolio/returns.py:LUCK_PCT`, única definición). Se señalan en el
+  informe; `live_performance`, `ml_health` y `ops_review_report` muestran el total con y sin ellas. Dic: APR −31 % con
+  PIEVERSE, −96 % sin ella.
+- La referencia «1.7–6.7 % mensual, típico ~3 %» del PDF se cambió por la vigente: simulación ~1.4 %, real normal ~0.5 %.
+- `ops_review --fetch chain`: el RPC público agotó su cuota y ninguno de los 13 gratuitos probados sirve logs
+  históricos. Las 22 ventanas ya están en caché, así que termina sin red; para nuevas, `BSC_LOGS_RPC_URL`.
+
 ## Rentabilidad v2 (2026-12-13, rama `feat/profit-v2-20261213`)
 
 Pre-registros: `reports/prereg_profit_v2_20261213.md` (motor, consenso, monto, Earn) y

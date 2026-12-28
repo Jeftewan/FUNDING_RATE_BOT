@@ -285,6 +285,7 @@ DEX_AGGREGATOR        # binance (default, Web3 API, fallback auto a KyberSwap) |
 BINANCE_WEB3_API_KEY / BINANCE_WEB3_API_SECRET   # web3.binance.com/en/dev-portal (permisos Trading + Transaction)
 ZEROX_API_KEY         # si DEX_AGGREGATOR=0x
 BSC_RPC_URL           # default https://bsc-dataseed.bnbchain.org
+BSC_LOGS_RPC_URL      # solo local (scripts/ops_review.py --fetch chain): RPC con eth_getLogs histórico
 BSC_MEV_PROTECTION    # default 1 (broadcast por mempool privada)
 BSC_PRIVATE_RPC_URL   # RPC anti-MEV de BSC para transmitir cuando el agregador no tiene broadcast (Kyber); vacío = RPC público
 EXCHANGE_PROXY_URL    # socks5h://user:pass@ip:puerto — salida a exchanges vía VPS (geobloqueo); vacío = directo

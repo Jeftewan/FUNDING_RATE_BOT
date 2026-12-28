@@ -23,11 +23,13 @@ import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from portfolio.returns import LUCK_PCT  # noqa: E402 — umbral de suerte, el mismo del informe del inversor
+
 DB = ROOT / "cache" / "ops_review" / "db.pkl"
 ENGINE = ROOT / "cache" / "profit_study_signals.pkl"
 TAIL_REASONS = ("protection_sl", "external")
 TAIL_PCT = -2.0       # PnL de precio ≤ −2 % del capital = evento de cola
-LUCK_PCT = 20.0       # PnL de precio ≥ +20 % del capital = atípico de suerte (JCT #46)
 EXTREME_RATE = 0.10   # % por período: funding "extremo" al entrar
 
 
