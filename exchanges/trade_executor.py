@@ -69,6 +69,8 @@ class ExecContext:
 
     job_id → clientOrderId determinista ``bsy{job}-{leg}{seq}``.
     progress(dict) se llama tras cada evento relevante (lo persiste el job).
+    spot_tx(hash) registra un swap on-chain apenas se transmite: sin clientOrderId, es la única
+    forma de reconciliarlo tras un reinicio. Va como `spot_txs` en cada progreso.
     cancelled() → True si el usuario pidió cancelar (se termina cubriendo).
     """
 
@@ -77,6 +79,8 @@ class ExecContext:
         self._progress = progress
         self._cancelled = cancelled
         self._seq = {}
+        self._last = {}
+        self.spot_txs = []
 
     def coid(self, leg: str):
         if not self.job_id:
@@ -85,10 +89,15 @@ class ExecContext:
         self._seq[leg] = n
         return f"bsy{self.job_id}-{leg}{n}"
 
+    def spot_tx(self, tx_hash: str):
+        self.spot_txs.append(tx_hash)
+        self.progress(self._last)
+
     def progress(self, data: dict):
+        self._last = data
         if self._progress:
             try:
-                self._progress(data)
+                self._progress({**data, "spot_txs": list(self.spot_txs)} if self.spot_txs else data)
             except Exception as e:
                 log.warning(f"progress callback failed: {e}")
 
@@ -2224,6 +2233,8 @@ def _close_pnl(position, state, hedger, prot_fill, ref, ext=None) -> dict:
 
 
 # ── Reconciliation (job interrumpido por reinicio) ──────────────────────────
+RECONCILE_TOL = 0.005   # diferencia admitida entre lo registrado y la wallet o el short real
+
 def reconcile_spot_perp(creds: dict, exchange: str, symbol: str, prefix: str,
                         since_ms: int, kind: str, position: dict = None) -> dict:
     """Recalcula lo ejecutado por un job desde el exchange y re-cubre el perp.
@@ -2301,3 +2312,107 @@ def reconcile_spot_perp(creds: dict, exchange: str, symbol: str, prefix: str,
             "adjusted": adjusted,
             "msg": f"Reconciliado: spot {spot_hold:g}, short {perp_hold:g}"
                    + (f" (ajuste {adjusted})" if adjusted else "")}
+
+
+def reconcile_onchain(creds: dict, exchange: str, symbol: str, prefix: str, since_ms: int, kind: str,
+                      spot_leg_factory, progress: dict = None, position: dict = None,
+                      other_spot: float = 0.0, basis_pct: float = None) -> dict:
+    """Recalcula lo ejecutado por un job BSC interrumpido (FOLKS, job #84: un redeploy lo mató en el
+    tramo 4 de 6 y la posición quedó sin registrar) y re-cubre el perp.
+
+    Spot: los Transfer de los recibos de `progress["spot_txs"]`. Un job sin hashes guardados usa la
+    cantidad de su progreso y un costo estimado con el perp y `basis_pct`. En ambos casos el saldo
+    de la wallet debe cuadrar con lo esperado; si no, o si una lectura falla, lanza sin operar.
+    `position`: la posición sobre la que operaba el job (cierre o «Completar apertura»).
+    `other_spot`: spot del mismo token que pertenece a otras posiciones.
+    """
+    from exchanges import onchain_bsc as ob
+    perp_sym = to_ccxt_symbol(symbol, "swap")
+    perp_cli = _build_client(exchange, creds, default_type="swap")
+    _ensure_markets(perp_cli)
+    leg = spot_leg_factory(perp_cli, perp_sym, ExecContext())
+    progress, position = progress or {}, position or {}
+    opening = kind == "open"
+    sign = 1 if opening else -1
+    spot0, perp0 = float(position.get("spot_qty") or 0), float(position.get("perp_qty") or 0)
+
+    # Pierna spot: cantidad y USDT de este job (positivos).
+    txs, qty, usdt = [], 0.0, 0.0
+    for h in progress.get("spot_txs") or []:
+        try:
+            rc = ob.wait_receipt(h)
+        except TimeoutError:
+            log.warning(f"reconcile {symbol}: {h} sin recibo; el saldo dirá si se ejecutó")
+            continue
+        leg._gas_fee(rc)
+        if int(rc.get("status", "0x0"), 16) != 1:
+            continue
+        d = ob.transfer_deltas(rc, leg.address, (leg.token["address"], ob.USDT))
+        qty += sign * ob.from_wei(d.get(leg.token["address"].lower(), 0), leg.token["decimals"])
+        usdt -= sign * ob.from_wei(d.get(ob.USDT.lower(), 0), ob.USDT_DECIMALS)
+        txs.append(h)
+    estimated = not txs and float(progress.get("spot_net" if opening else "spot_sold") or 0) > 0
+    if estimated:
+        qty = float(progress["spot_net" if opening else "spot_sold"])
+
+    # Pierna perp: órdenes del job. Una lectura fallida no es "sin órdenes".
+    orders = [o for o in perp_cli.fetch_orders(perp_sym, since=since_ms, limit=500)
+              if str(o.get("clientOrderId") or "").startswith(prefix)]
+    side = "sell" if opening else "buy"
+    perp = {"qty": 0.0, "cost": 0.0, "fee": 0.0, "ids": []}
+
+    def _add(oid, s):
+        f = order_fills(perp_cli, perp_sym, oid)
+        k = 1 if s == side else -1
+        perp["qty"] += k * f["gross"]
+        perp["cost"] += k * f["cost"]
+        perp["fee"] += f["fee_usd"]
+        perp["ids"].append(oid)
+
+    for o in orders:
+        _add(o["id"], o.get("side"))
+    actual = _open_perp_size(perp_cli, perp_sym, "short")
+    if actual is None:
+        raise ExecError("No se pudo leer la posición perp para reconciliar")
+
+    # Contrastes antes de operar: wallet y short contra lo que dicen los recibos y las órdenes.
+    mid = _mid_price(perp_cli, perp_sym)
+    held, want = leg.held_base(), spot0 + sign * qty + other_spot
+    if abs(held - want) > max(want * RECONCILE_TOL, 1.0 / mid if mid else 0.0):
+        raise ExecError(f"el saldo en la wallet ({held:g}) no cuadra con lo registrado ({want:g})")
+    want_short = perp0 + sign * perp["qty"]
+    short_missing = actual < want_short * (1 - RECONCILE_TOL)
+    if short_missing and opening:
+        raise ExecError(f"el short real ({actual:g}) es menor que el del job ({want_short:g})")
+
+    # Lo que haya quedado sin cubrir entre un swap y su orden. En un cierre solo se recompra: si el
+    # short ya no está (SL, ADL), el vigilante se ocupa del spot desnudo.
+    spot_hold = max(0.0, spot0 + sign * qty)
+    delta = (qty - perp["qty"]) if opening else min(0.0, spot_hold - want_short)
+    adjusted = None
+    amt = 0.0 if short_missing else _norm_amount(perp_cli, perp_sym, abs(delta))
+    if amt > 0 and _min_ok(perp_cli, perp_sym, amt, mid):
+        s = "sell" if delta > 0 else "buy"
+        params = _perp_open_params(perp_cli, perp_sym) if s == "sell" else _perp_close_params(perp_cli, perp_sym)
+        try:
+            o = _create_idempotent(perp_cli, perp_sym, "market", s, amt, None,
+                                   _with_coid(params, f"{prefix}r{len(orders) + 1}"))
+            _add(o["id"], s)
+            adjusted = f"short {'+' if s == 'sell' else '−'}{amt:g}"
+        except Exception as e:
+            log.error(f"reconcile ajuste {perp_sym} falló: {e}")
+            adjusted = f"ajuste FALLIDO ({e}): spot − short = {delta:g}"
+    perp_px = perp["cost"] / perp["qty"] if perp["qty"] > 0 else None
+    if estimated:
+        usdt = qty * (perp_px or mid) / (1 + float(basis_pct or 0) / 100)
+    perp_hold = max(0.0, perp0 + sign * perp["qty"])
+    msg = f"{'Comprado' if opening else 'Vendido'} spot {qty:g}, short {'abierto' if opening else 'recomprado'} {perp['qty']:g}"
+    return {
+        "spot_qty": max(0.0, qty), "spot_usdt": usdt, "spot_px": usdt / qty if qty > 0 else None,
+        "perp_qty": max(0.0, perp["qty"]), "perp_cost": perp["cost"], "perp_px": perp_px,
+        "fees_usd": round(leg.fee_usd + perp["fee"], 6), "spot_txs": txs, "perp_ids": perp["ids"],
+        "estimated": estimated, "short_missing": short_missing, "adjusted": adjusted,
+        "flat": _is_dust(leg, spot_hold, {"perp_mid": mid}) and _norm_amount(perp_cli, perp_sym, perp_hold) <= 0,
+        "msg": msg + (f" ({adjusted})" if adjusted else "")
+        + (". Costo del spot estimado: el job no guardó sus swaps" if estimated else ""),
+    }
