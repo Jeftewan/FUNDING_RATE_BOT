@@ -2,7 +2,8 @@
 
 Con la misma cantidad en ambas piernas el precio deja `b0 − b1·r` (b = perp/spot − 1 al entrar y al salir;
 r = precio de salida / entrada): la entrada fija la vara y la salida pesa según cuánto se movió el precio.
-Las usan scripts/exit_target_study.py (arrays) y la app (escalares). Todo en % del nocional de entrada.
+La app solo usa `close_now` (aviso del diálogo de cierre). El objetivo y el freno son del estudio
+(scripts/exit_target_study.py) y no pasaron el criterio: no usarlos en producción. Todo en % del nocional de entrada.
 """
 import numpy as np
 

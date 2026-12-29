@@ -16,7 +16,7 @@ a < 0.02 pp se prefiere la pausa más corta.
 
 **Entrada y salida** (`execution/jobs.py`, `exchanges/onchain_bsc.py`):
 - Siempre en espera (`armed`): basis ejecutable al tamaño del tramo ≥ 0.25 % para abrir (hasta 6 h,
-  `PATIENT_ENTRY_*`) y ≥ −0.15 % para cerrar (hasta 24 h, `PATIENT_EXIT_*`). Vence → `expired` + Telegram.
+  `PATIENT_ENTRY_*`) y ≥ 0 % para cerrar (hasta 48 h, `PATIENT_EXIT_*`). Vence → `expired` + Telegram.
   «Ejecutar ya» (`/api/exec/jobs/<id>/fire`) corta la espera. Sin parámetro `execution`.
 - Tramos de ≤ 0.15 % de impacto (máx. 6) **cada 15 min** (`SLICE_GAP`; antes 45 s), swap y short pareados.
 - Resultado a 2,100 USD: media +0.32 % por ida y vuelta vs +0.12 % con 45 s (fuga del funding 49 % vs 80 %);

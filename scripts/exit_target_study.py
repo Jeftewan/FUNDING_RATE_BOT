@@ -51,12 +51,14 @@ POL = {d: PS.replace(PS.BASE_POL, th_x=0.0, win_x=WINDOW, adl_drop=d) for d in (
 class Ctx:
     """Series por minuto de un token que solo usan datos ya ocurridos."""
 
-    def __init__(self, S, rates, usd=USD, extra=0.0, loss=0.0):
+    def __init__(self, S, rates, usd=USD, extra=0.0, loss=0.0, smooth=1):
         self.S, self.usd, self.loss = S, usd, loss
         pol = POL[None]
         self.n = E.n_slices(S, usd, pol)
         self.c = S.a + S.b * usd / self.n
         self.x = S.ex("sell", self.c + extra)
+        if smooth > 1:                                 # sensibilidad: decide con la mediana de los últimos minutos con precio
+            self.x = pd.Series(self.x).rolling(smooth, min_periods=1).median().to_numpy()
         self.extra = extra
         last = np.searchsorted(S.f_ts, S.ts, "right") - 1
         neg = np.r_[0.0, np.cumsum(np.where(rates < 0, -rates, 0.0))]
@@ -212,7 +214,7 @@ def lifecycle(C, t, hold, rule, adl=None):
 
 # ── Corrida ─────────────────────────────────────────────────────────────
 def work(job):
-    sym, months, fund, cost, cand, rules, adls, extra, loss, step = job
+    sym, months, fund, cost, cand, rules, adls, extra, loss, step, smooth = job
     d = E.load(sym, months)
     if d is None or len(d["ts"]) < 40_000:
         return sym, None
@@ -220,7 +222,7 @@ def work(job):
     with np.errstate(invalid="ignore"):
         if np.nanmean(np.abs(S.pc / S.sc - 1) * 100) > 3:
             return sym, None
-    C, out = Ctx(S, fund[1] * 100, extra=extra, loss=loss), []
+    C, out = Ctx(S, fund[1] * 100, extra=extra, loss=loss, smooth=smooth), []
     for c in cand.iloc[::step].itertuples():
         t = int(np.searchsorted(S.ts, int(c.funding_ts)))
         if t < 10_080 or t >= S.n - PS.MTM_TAIL - 1440:
@@ -236,14 +238,14 @@ def work(job):
     return sym, pd.DataFrame(out)
 
 
-def run(rules, adls, extra, loss, workers, step=1, before=None):
+def run(rules, adls, extra, loss, workers, step=1, before=None, smooth=1):
     import engine_v2 as V2
     months = [str(m) for m in pd.period_range(V2.FIRST, V2.LAST, freq="M")]
     cand, syms = PS.candidates()
     if before:
         cand = cand[cand.funding_ts < before]
     funding, cost = E.funding_table(syms), E.cost_table()
-    jobs = [(s, [m for m in syms[s] if m in months], funding[s], cost(s), cand[cand.symbol == s], rules, adls, extra, loss, step)
+    jobs = [(s, [m for m in syms[s] if m in months], funding[s], cost(s), cand[cand.symbol == s], rules, adls, extra, loss, step, smooth)
             for s in sorted(syms) if s in funding and (cand.symbol == s).any()]
     parts, t0 = [], time.time()
     with ProcessPoolExecutor(workers) as ex:
@@ -332,13 +334,74 @@ def report(workers):
     print("→", dst)
 
 
+def sensitivity(workers, smooth=5, step=6):
+    """Exploratorio (posterior al resultado): decide con el basis suavizado, como una cotización y no un print suelto."""
+    cal = json.loads(CALIB.read_text(encoding="utf-8"))
+    rules = RULES[:4]
+    for k in (1, smooth):
+        d = run(rules, (None,), cal["bias"], 0.0, workers, step=step, smooth=k)
+        b = d[d.vi == 0].set_index(["sym", "t_ms"])
+        rows = []
+        for i, r in enumerate(rules):
+            v = d[d.vi == i].set_index(["sym", "t_ms"])
+            n = v[v.case == 1]
+            g = PS.gate(b.join(v, lsuffix="_b", rsuffix="_c", how="inner").query("frac_b > 0").reset_index())
+            days = ((v.out_ms - v.in_ms)[v.frac > 0] / ST.DAY).mean()
+            rows.append({"variante": r.name, "disparo→llenado": (n.fill - n.fire).median(), "salidas ≥ 0 %": (n.price >= 0).mean() * 100, "precio": n.price.mean(),
+                         "neto": v[v.frac > 0].net.mean(), "Δ op": g["d"], "IC": f"[{g['lo']:+.3f}, {g['hi']:+.3f}]", "trim.": f"{g['wins']}/{g['total']}",
+                         "días": days, "neto por 30 d de cupo": v[v.frac > 0].net.mean() / days * 30})
+        print(f"\nSuavización {k} min (1 de cada {step} entradas)\n" + ST.md(pd.DataFrame(rows), 3))
+
+
+def real_cases():
+    """Qué habría hecho cada regla en los cierres reales con espera: velas 1m desde que se pidió el cierre, a precios de entrada reales."""
+    import exit_target_calib as K
+    db = pd.read_pickle(K.DB)
+    pos = db["positions"].set_index("id")
+    jobs = {j["id"]: j for j in db["jobs"].to_dict("records")}
+    waits, rows = {}, []
+    for w in K.sell_waits(db):
+        z = waits.setdefault(w["pos"], {**w, "fill_job": None})
+        if w["fill"] is not None:
+            z["fill_job"] = w["id"]
+    funding, cost = E.funding_table({w["sym"] for w in waits.values()}), E.cost_table()
+    for p, w in waits.items():
+        e = pos.loc[p]
+        se, pe = e.spot_entry_price, e.entry_price
+        t1 = pd.Timestamp(w["t0"], unit="s")
+        d = E.load(w["sym"], sorted({str((t1 + pd.Timedelta(days=q)).to_period("M")) for q in (-4, 0, 14)}))
+        if d is None or not se or not pe:
+            continue
+        S = E.Sym(w["sym"], d, funding[w["sym"]], cost(w["sym"]))
+        fr = pd.read_csv(E.OUT_CSV, usecols=["symbol", "rate", "funding_ts"]).query("symbol == @w['sym']").sort_values("funding_ts")
+        C = Ctx(S, fr.rate.to_numpy() * 100)
+        a = int(np.searchsorted(S.ts, w["t0"] * 1000))
+        row = {"token": w["sym"], "b0 %": (pe / se - 1) * 100}
+        ex = (jobs[w["fill_job"]]["result_json"] or {}).get("exec") if w["fill_job"] else None
+        if ex and ex.get("spot_exit") and ex.get("perp_exit"):
+            row["real %"] = float(R.price_result(se, pe, ex["spot_exit"], ex["perp_exit"]))
+            row["real h"] = (jobs[w["fill_job"]]["updated_at"].timestamp() - w["t0"]) / 3600
+        for rule in (RULES[2], RULES[3]):
+            hit = E._first(_ok(C, rule, slice(a, S.n - 20), a, se, pe, 0.0, 1.0, PS.GAS_USD * 8 / USD * 100)) if a < S.n - 20 else -1
+            j = S.price_bar(a + hit + 1) if hit >= 0 else None
+            key = rule.name.split()[0]
+            row[key + " %"] = float(R.price_result(se, pe, S.sc[j] * (1 - C.c / 100), S.pc[j])) if j else np.nan
+            row[key + " h"] = hit / 60 if j else np.nan
+        rows.append(row)
+    print("\nCierres reales con espera (una venta por posición)\n" + ST.md(pd.DataFrame(rows), 2))
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--loss", action="store_true")
     ap.add_argument("--run", action="store_true")
+    ap.add_argument("--extra", action="store_true", help="sensibilidad a la suavización y cierres reales")
     ap.add_argument("--workers", type=int, default=5)
     a = ap.parse_args()
+    if a.extra:
+        real_cases()
+        return sensitivity(a.workers)
     if a.loss:
         return measure_loss(a.workers)
     if a.run:

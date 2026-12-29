@@ -2,6 +2,21 @@
 
 Orden: más reciente primero. Cada sección conserva el texto original.
 
+## Salida favorable según la entrada (2026-12-29)
+
+Pre-registro `reports/prereg_salida_favorable_20261229.md` → `reports/exit_target_study_20261229.md`. Idea del usuario: cerrar solo
+cuando la pierna ganadora supere a la perdedora. Con la misma cantidad, `precio = b0 − b1·r` (b = perp/spot − 1; r = salida / entrada).
+
+- **En real** (13 normales desde 2026-10-20): el precio costó 52 USD de 127 de funding; 2 de 13 cerraron con precio ≥ 0. Entre el
+  disparo y el llenado se pierden 0,21 pp (mediana, 7 cierres). Un pico de basis de +0,29 pp queda en +0,10 a los 15 min.
+- **Calibración** (`exit_target_calib.py`): error 0,113 pp frente a 0,10 → **no calibra**. Causa visible: `alpha_cost.csv` guarda el
+  costo de hoy y se aplica a todo el histórico (VELVET 0,88 % frente a 0,3–0,56 en las esperas). Además TAC, retirado, no tiene velas.
+- **Ninguna variante pasa.** Precio ≥ 0 sin plazo: +0,34 pp por operación, pero 3/4 es funding de quedarse más días; por 30 días de
+  cupo rinde 2,45 % frente a 2,62. Objetivo con tope p90 y freno: igual que hoy. Desde el primer pago ≤ 0: −0,26 pp. Cada tramo de
+  venta con su basis: +0,06 pp por operación, sin mejora en cartera. Cada tramo de compra: −0,04 pp.
+- **La entrada pesa más que la salida**: neto por operación 1,76 % con b0 ≤ 0 y 4,44 % con b0 > 0,5.
+- A producción va solo el aviso del diálogo de cierre (`GET /api/close_preview/<id>`), que no cambia órdenes.
+
 
 ## Motor corregido, castigo, salidas forzadas, reentrada, consenso y acciones v2 (2026-12-28, mismo PR)
 
