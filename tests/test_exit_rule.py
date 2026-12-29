@@ -127,3 +127,37 @@ def test_freno_por_minuto_igual_que_la_funcion_de_produccion():
     sig, now = 10_123, 14_777
     given = C.paid[now] - C.paid[sig] + C.idle[now] - C.idle[sig]
     assert given == pytest.approx(R.brake(pays, sig * 60, now * 60), abs=1e-3)
+
+
+# ── Zona favorable en producción ────────────────────────────────────────
+def test_precio_minimo_de_venta_deja_el_total_en_cero():
+    pos = {**POS, "realized_price_pnl": -3.0}
+    px = R.min_sell_price(pos, 2.0)
+    assert R.close_now(pos, px, 2.0)["price_usd"] == pytest.approx(0, abs=1e-3)
+    assert R.min_sell_price({**POS, "perp_qty": 0}, 2.0) is None
+
+
+def test_piso_de_compra_cubre_las_dos_comisiones():
+    bid = 1.5
+    spot = R.max_buy_price(bid)
+    assert (bid / spot - 1) * 100 == pytest.approx(R.ENTRY_FLOOR)
+    # vendido el perp y recomprado a basis 0, el precio no pierde: el piso paga ambas comisiones
+    assert R.price_result(spot, bid * (1 - R.PERP_FEE / 100), spot, spot) == pytest.approx(0, abs=1e-3)
+
+
+@pytest.mark.parametrize("b0", [-0.3, 0.1, 0.5])
+def test_venta_del_spot_en_el_sl_no_pierde_y_se_acota(b0):
+    pe, sl = 1 + b0 / 100, 1.72
+    px = R.sl_spot(1.0, pe, sl)
+    assert R.price_result(1.0, pe, px, sl * (1 + R.SL_SLIP / 100)) == pytest.approx(0, abs=1e-9)
+    assert sl * 0.995 <= px <= sl * 1.01
+    assert R.sl_spot(1.0, 1.2, sl) == pytest.approx(sl * 0.995)        # entrada muy buena: no regala más de 0,5 %
+    assert R.sl_spot(1.2, 1.0, sl) == pytest.approx(sl * 1.01)         # entrada muy mala: tope para que llegue a llenar
+
+
+def test_la_zona_solo_rige_si_se_entro_con_el_perp_encima(monkeypatch):
+    pos = {"spot_entry_price": 1.0, "entry_price": 1.002, "spot_qty": 10, "perp_qty": 10}
+    assert R.applies(pos)
+    assert not R.applies({**pos, "entry_price": 0.998}) and not R.applies({**pos, "perp_qty": 0})
+    monkeypatch.setenv("ZONE_RULES", "0")
+    assert not R.applies(pos)
