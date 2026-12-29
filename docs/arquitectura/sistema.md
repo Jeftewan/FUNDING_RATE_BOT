@@ -181,7 +181,7 @@ Datos provistos por `GET /api/earnings/daily?days=30` → `DBPersistence.aggrega
 - `notifications/email.py:valid_telegram_creds(chat_id, token)` — validación de formato barata antes de golpear la API (chat_id numérico ≥5 chars, token con `:` y ≥20 chars). Si falla, log único por usuario y skip.
 
 **Tipos de alerta:** `CLOSE_SUGGESTED` (dos settlements seguidos sin cobrar: último pago ≤0 y el próximo también), `RATE_REVERSAL` (informativa, una vez por posición), `NAKED_SPOT` (crítica: short desaparecido con spot en manos), `LIQUIDATION_RISK` (short a <20% de liquidación), `PRE_PAYMENT_UNFAVORABLE`, `SL_TP_REVIEW`, `EXCEPTIONAL_OPPORTUNITY`, `SWITCH_OPPORTUNITY`, `POSITION_CLOSED`, `SPOT_TP_RUNNER` (venta spot llenada: short suelto con TP; CEX −5 %/15 min, BSC −20 %/1 h), `EXCHANGE_GEOBLOCKED` (crítica, diaria por usuario: el sync de Binance recibe 451 geográfico), `REBALANCED` /
-`REBALANCE_FAILED` (rebalanceo spot→margen hecho / incompleto con USDT por mover a mano); con botón Pausar/Reanudar). Con `tg_actions_enabled`, `CLOSE_SUGGESTED` lleva botón "Cerrar".
+`REBALANCE_FAILED` (rebalanceo spot→margen hecho / incompleto con USDT por mover a mano); con botón Pausar/Reanudar). Con `tg_actions_enabled`, `CLOSE_SUGGESTED` y `EXIT_ZONE` (vigilante de salida) llevan botón "Cerrar", y `EXEC_WAIT_EXPIRED` de un cierre, "Seguir esperando" / "Cerrar ya".
 
 ---
 
@@ -292,6 +292,8 @@ BSC_PRIVATE_RPC_URL   # RPC anti-MEV de BSC para transmitir cuando el agregador 
 EXCHANGE_PROXY_URL    # socks5h://user:pass@ip:puerto — salida a exchanges vía VPS (geobloqueo); vacío = directo
 REBALANCE_ENABLED     # =1 → el vigilante dispara el rebalanceo spot→margen (default apagado)
 TAIL_PENALTY          # el score de los tokens Alpha usa el APR descontado por riesgo de desplome (analysis/tail_risk.py; default 1, 0 lo apaga)
+ZONE_RULES            # entrada, salida y venta del spot en el SL dentro de la zona favorable (analysis/exit_rule.py; default 1, 0 = reglas anteriores)
+EXIT_WATCH            # vigilante de salida por posición BSC con aviso a Telegram (execution/exit_watch.py; default 1)
 MARGIN_RECORD         # =1 → registra cada hora préstamo y tasa de margin de activos con funding ≤ 0 (sin órdenes; default 0)
 REBALANCE_FRACTION    # fracción del camino ancla→SL que dispara el rebalanceo (default 0.6)
 PUBLIC_BASE_URL       # URL pública (https) para el webhook de botones de Telegram (default https://basyo.app)

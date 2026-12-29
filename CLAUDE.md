@@ -86,6 +86,9 @@ seguros SL/venta límite Kyber, rebalanceo spot→margen. Usuarios = inversores 
 - Consenso de analistas (`analysis/analysts.py`) dimensiona (1.25×/0.75×); el orden lo da el modelo.
 - Entrada: espera basis ≥ 0.25 % hasta 6 h; salida: basis ≥ 0 hasta 48 h (`PATIENT_*`); tramos ≤ 0.15 % impacto
   cada 15 min; `FIRE_BASIS_MARGIN` 0.25. El precio deja `b0 − b1·r`: el diálogo de cierre lo muestra (`exit_rule.close_now`), no decide.
+- **Zona favorable** (`ZONE_RULES`, solo BSC; `analysis/exit_rule.py`): cada tramo de compra exige basis ≥ 0.10 % y cada tramo de venta,
+  precio total ≥ 0 según la entrada (si b0 ≤ 0, basis ≥ 0); el swap lleva ese precio mínimo. SL, ADL, desnudo y «Ejecutar ya» no esperan.
+  La venta del spot en el SL va al precio que deja 0 (acotada −0.5/+1 %). `EXIT_WATCH` avisa a Telegram con botón.
 - Salida sugerida (`CLOSE_SUGGESTED`) al **3.er settlement sin cobrar**; tope ~30 d.
 - Seguros: SL `STOP_MARKET` MARK al 80 % del camino a liquidación + venta límite Kyber a sl·(1−0.5 %); spot
   desnudo tras SL = 4 tramos cada 10 min; **tras ADL / caída** = venta inmediata sin pausas (`_falling_naked`).
