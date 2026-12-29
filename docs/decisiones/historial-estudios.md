@@ -2,6 +2,20 @@
 
 Orden: más reciente primero. Cada sección conserva el texto original.
 
+## Zona favorable en entrada, salida y SL (2026-12-29, mismo PR)
+
+Pre-registro `reports/prereg_zona_20261229.md` → `reports/zone_study_20261229.md`. Decisión del usuario: que todas las entradas y salidas
+usen la zona favorable; el estudio solo podía frenarla. 125.117 señales; mismos datos de la exploración y motor sin calibrar: indicativo.
+
+- **Por operación**: precio ≥ 0 en 86 % (hoy 28 %), neto 3,04 % (hoy 2,45), pero entra en 42 % de las señales (hoy 71 %) y la espera
+  p90 de salida sube de 43 a 98 h. La venta del spot en el SL deja el precio mediano en +0,06 % (hoy −1,70).
+- **En cartera no rinde más**: −0,06 pp/mes antes de octubre y −0,08 después. Peor 1 %: −1,04 pp → el freno (−0,2 pp en ambos periodos o
+  −2 pp de cola) **no se activa** y `ZONE_RULES` queda en 1.
+- **Reserva**: sin BULLA el peor 1 % empeora 4,71 pp (−16,76 frente a −12,05), más que el límite de 2. El pre-registro pedía correr con y sin
+  BULLA pero no decía cuál decide; el script, commiteado antes de correr, usa la serie completa. El deterioro viene del piso de entrada.
+- **Transferir margen se mantiene**: sin ella el SL salta en 27 % de las operaciones y el peor 1 % por operación pasa de −6 a −23.
+- **Salir en cada aviso amarillo rinde menos**: 2,70 % por operación frente a 3,04, y peor 1 % de cartera −26,45.
+
 ## Salida favorable según la entrada (2026-12-29)
 
 Pre-registro `reports/prereg_salida_favorable_20261229.md` → `reports/exit_target_study_20261229.md`. Idea del usuario: cerrar solo
