@@ -1184,6 +1184,30 @@ def init_routes(app, state_manager, scanner_worker, config, defi_manager=None, d
         log.info(f"Exec job #{jid} close pos={db_pos_id} user={uid}")
         return {"ok": True, "job_id": jid}, 200
 
+    @app.route("/api/close_preview/<int:position_id>")
+    @auth_required
+    def api_close_preview(position_id):
+        """Qué deja el precio si se cierra ahora, frente a la entrada (analysis/exit_rule.py). Solo lee cotizaciones;
+        solo posiciones con spot en BSC."""
+        from analysis.exit_rule import close_now
+        from core.db_models import UserPosition
+        from execution.jobs import position_token
+        uid = get_current_user_id()
+        if not uid or not get_db_persist() or not job_runner:
+            return jsonify({"ok": False, "msg": "No disponible"}), 400
+        row = UserPosition.query.filter_by(id=position_id, user_id=uid, status="active").first()
+        pos = get_db_persist()._pos_to_dict(row) if row else {}
+        if pos.get("spot_venue") != "bsc" or not pos.get("spot_qty"):
+            return jsonify({"ok": False, "msg": "Sin cotización on-chain para esta posición"})
+        try:
+            read = job_runner._make_probe({"kind": "close", "user_id": uid, "params": {
+                "position_id": position_id, "token": position_token(pos) or {}}}).read()
+        except Exception as e:
+            log.warning(f"close_preview {position_id}: {e}")
+            return jsonify({"ok": False, "msg": "No se pudo cotizar"})
+        out = close_now(pos, read.get("px"), read.get("perp"))
+        return jsonify({"ok": bool(out), **(out or {"msg": "Faltan los precios de entrada"})})
+
     # ── Telegram: webhook de botones (notifications/tg_actions.py) ──────
     @app.route("/api/tg/hook/<int:hook_uid>", methods=["POST"])
     def api_tg_hook(hook_uid):

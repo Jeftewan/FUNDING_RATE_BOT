@@ -1372,7 +1372,7 @@ async function autoExecuteClose(posId, symbol) {
   const meta = {
     symbol, mode: p.mode, exchange: p.exchange, spot_venue: p.spot_venue,
     long_exchange: p.long_exchange, short_exchange: p.short_exchange, _close: true,
-    spot_qty: p.spot_qty, perp_qty: p.perp_qty, early_close: earlyCloseWarning(p),
+    spot_qty: p.spot_qty, perp_qty: p.perp_qty, early_close: earlyCloseWarning(p), pos_id: posId,
   };
   const ans = await showExecConfirm('close', meta);
   if (ans.choice === 'cancel') return;
@@ -1393,6 +1393,21 @@ function earlyCloseWarning(p) {
     + `Lleva ${days.toFixed(1)} días. En el estudio de 12 meses, salir a los 3 días dejó +0.07 % por operación `
     + `frente a +1.65 % manteniendo hasta la regla: el costo de entrar y salir se paga con días de funding. `
     + `Cierra antes solo por riesgo (seguros, token offline, liquidación).`;
+}
+
+// Resultado de precio de cerrar ahora frente a la entrada (analysis/exit_rule.py:close_now). Informativo.
+async function loadClosePreview(posId, box) {
+  let d = null;
+  try { d = await (await fetch(`/api/close_preview/${posId}`)).json(); } catch (e) { /* sin aviso */ }
+  if (!d || !d.ok) { box.textContent = `Resultado de precio: ${d?.msg || 'no disponible'}.`; return; }
+  const usd = v => `${v >= 0 ? '+' : '−'}$${Math.abs(v).toFixed(2)}`;
+  const good = d.price_usd >= 0;
+  box.classList.toggle('exec-warn', !good);
+  box.innerHTML = `Si cierras ahora, el precio te deja <strong>${usd(d.price_usd)}</strong> (spot ${usd(d.spot_usd)}, short ${usd(d.perp_usd)}`
+    + `${d.realized_usd ? `, ya realizado ${usd(d.realized_usd)}` : ''}). `
+    + (good ? 'La salida cubre la entrada.'
+      : `Para no perder en precio, el basis de venta debe llegar a <strong>${d.basis_even.toFixed(2)} %</strong>; ahora está en ${d.basis_now.toFixed(2)} %.`)
+    + ' No incluye el funding.';
 }
 
 function _fmtQty(v) { return v == null ? '—' : (+v).toPrecision(5); }
@@ -1443,6 +1458,7 @@ function showExecConfirm(kind, meta) {
         ${sizeNote}
         ${riskNote}
         ${meta.early_close ? `<div class="exec-note exec-warn">${meta.early_close}</div>` : ''}
+        ${kind === 'close' && isBsc ? '<div class="exec-note" id="close-preview">Calculando el resultado de precio…</div>' : ''}
         ${isBsc ? `<div class="exec-note">On-chain: espera a que el basis ejecutable al tamaño del tramo sea favorable (hasta 6 h para abrir y basis ≥ 0 hasta 48 h para cerrar) y ejecuta por tramos de swap + short pareados cada 15 min, para que el pool se re-arbitre. «Ejecutar ya» en el progreso corta la espera.</div>` : ''}
         ${isCross || isBsc ? '' : `
         <label class="exec-twap"><input type="checkbox" id="exec-twap-on"> TWAP pareado (montos grandes)</label>
@@ -1480,6 +1496,8 @@ function showExecConfirm(kind, meta) {
     const onEsc = (e) => { if (e.key === 'Escape') close('cancel'); };
     document.addEventListener('keydown', onEsc);
     document.body.appendChild(overlay);
+    const preview = overlay.querySelector('#close-preview');
+    if (preview) loadClosePreview(meta.pos_id, preview);
     overlay.querySelector('[data-action="cancel"]').focus();
   });
 }
