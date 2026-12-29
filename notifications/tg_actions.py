@@ -7,7 +7,8 @@ se valida el secreto y el chat, la señal pasa pending → accepted de forma at�
 una sola acción) y se lanza el mismo job que el botón del dashboard (con la espera de basis y
 la guarda de disparo existentes).
 
-Señales accionables (tabla user_signals): CLOSE_SUGGESTED → "Cerrar (espera basis ≥ 0)".
+Señales accionables (tabla user_signals): CLOSE_SUGGESTED y EXIT_ZONE (execution/exit_watch.py) → "Cerrar", con la
+espera de precio; WAIT_EXPIRED (venció la espera de un cierre) → "Seguir esperando" o "Cerrar ya" (sin esperar precio).
 Las reglas EXIT_NOW/ENTER_NOW del piloto LLM no pasaron el backtest
 (reports/signal_rules_study_20261118.md). Botón "Pausar rebalanceo" en REBALANCED/REBALANCE_FAILED.
 """
@@ -22,9 +23,10 @@ from datetime import datetime, timedelta, timezone
 
 log = logging.getLogger("bot.tg_actions")
 
-SIGNAL_TTL = {"CLOSE_SUGGESTED": timedelta(hours=8)}
+SIGNAL_TTL = {"CLOSE_SUGGESTED": timedelta(hours=8), "EXIT_ZONE": timedelta(hours=2), "WAIT_EXPIRED": timedelta(hours=12)}
 DEFAULT_TTL = timedelta(minutes=30)
-ACCEPT_LABEL = {"CLOSE_SUGGESTED": "Cerrar (espera basis ≥ 0)"}
+ACCEPT_LABEL = {"CLOSE_SUGGESTED": "Cerrar (espera buen precio)", "EXIT_ZONE": "Cerrar", "WAIT_EXPIRED": "Seguir esperando"}
+FORCE_LABEL = {"WAIT_EXPIRED": "Cerrar ya"}      # segundo botón: cierra al precio que haya
 REBALANCE_TYPES = ("REBALANCED", "REBALANCE_FAILED")
 
 
@@ -101,8 +103,9 @@ def sync_webhook(user_id: int) -> dict:
 
 # ── Señales con botones ────────────────────────────────────────────────
 def signal_markup(signal_id: int, kind: str) -> dict:
+    force = [{"text": FORCE_LABEL[kind], "callback_data": f"s:{signal_id}:f"}] if kind in FORCE_LABEL else []
     return {"inline_keyboard": [[
-        {"text": ACCEPT_LABEL.get(kind, "Ejecutar"), "callback_data": f"s:{signal_id}:a"},
+        {"text": ACCEPT_LABEL.get(kind, "Ejecutar"), "callback_data": f"s:{signal_id}:a"}, *force,
         {"text": "Ignorar", "callback_data": f"s:{signal_id}:i"}]]}
 
 
@@ -215,15 +218,16 @@ def handle_update(user_id: int, update: dict, header_secret: str, start_close) -
             elif act == "i":
                 reply = "Ignorada" if _claim(sid, user_id, "ignored") else _stale_text(row)
                 note = "⏸ Ignorada" if reply == "Ignorada" else None
-            elif act == "a":
+            elif act == "a" or (act == "f" and row.kind in FORCE_LABEL):
                 if not _claim(sid, user_id, "accepted"):
                     reply = _stale_text(row)
-                elif row.kind == "CLOSE_SUGGESTED" and row.position_id:
-                    ok, text, jid = start_close(user_id, int(row.position_id))
+                elif row.kind in ACCEPT_LABEL and row.position_id:
+                    ok, text, jid = (start_close(user_id, int(row.position_id), True) if act == "f"
+                                     else start_close(user_id, int(row.position_id)))
                     if ok:
                         _finish(sid, job_id=jid)
                         reply = f"Cierre en curso (job #{jid})"
-                        note = f"✅ Cierre lanzado: job #{jid} (espera basis de venta ≥ 0)"
+                        note = f"✅ Cierre lanzado: job #{jid} ({'al precio actual' if act == 'f' else 'espera un precio de salida favorable'})"
                     else:
                         _finish(sid, status="failed", error=text)
                         reply = f"No se pudo cerrar: {text}"[:190]

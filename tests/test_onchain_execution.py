@@ -505,3 +505,126 @@ def test_wait_reads_are_capped(env, monkeypatch):  # noqa: F811
     _, params, _ = _status(app, jid)
     assert [r["basis_pct"] for r in params["wait_reads"]] == [-0.3, -0.2, 0.3]
     assert params["first_read"]["basis_pct"] == -0.5
+
+
+# ── Zona favorable: precio límite por tramo ─────────────────────────────
+@pytest.fixture
+def quoted(chain, monkeypatch):
+    """Agregador con cotización y mínimo recibido reales; `skew` empeora (−) o mejora (+) el pool, en %."""
+    plain = chain.swap_tx
+    chain.skew = 0.0
+    out = chain._out
+    monkeypatch.setattr(chain, "_out", lambda src, amt: int(out(src, amt) * (1 + chain.skew / 100)))
+
+    def swap_tx(src, dst, amt, wallet, slippage, max_impact=0.01):
+        o = chain._out(src, amt)
+        return {**plain(src, dst, amt, wallet, slippage), "to_amount": o, "min_out": int(o * (1 - slippage))}
+    monkeypatch.setattr(chain, "swap_tx", swap_tx)
+    monkeypatch.setattr(ob.time, "sleep", lambda s: None)
+    monkeypatch.setattr(te.time, "sleep", lambda s: None)
+    return chain
+
+
+def _fac(chain, legs=None):
+    def make(pc, ps, ctx):
+        leg = _leg(chain, pc, ctx=ctx)
+        if legs is not None:
+            legs.append(leg)
+        return leg
+    return make
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+def test_swap_no_sale_si_el_pool_no_da_el_limite(quoted, perp, side):
+    quoted.bal[TOK] = 1000 * 10 ** 18
+    leg, fills = _leg(quoted, perp), []
+    fair = 2.0 / 0.997 if side == "buy" else 2.0 * 0.997            # lo que da el pool con su comisión
+    worse = -1 if side == "buy" else 1
+    leg.limit_fn = lambda ref: fair * (1 + worse * 0.001)           # se pide 0,1 % mejor
+    assert leg.trade(side, 10, lambda *a: fills.append(a), 0, None) == 0.0
+    assert leg.limit_hit and not fills and not leg.swaps
+    leg.limit_fn = lambda ref: fair * (1 - worse * 0.001)           # 0,1 % de margen: sale con ese mínimo, no con 0,2 %
+    assert leg.trade(side, 10, lambda *a: fills.append(a), 0, None) > 0
+    s = leg.swaps[-1]
+    got = s["in"] / s["min_out"] if side == "buy" else s["min_out"] / s["in"]
+    assert not leg.limit_hit and worse * (got - s["limit_px"]) >= 0
+
+
+def test_sin_precio_del_perp_no_opera_con_limite(quoted, perp, monkeypatch):
+    leg = _leg(quoted, perp)
+    leg.limit_fn = lambda ref: 99.0
+    monkeypatch.setattr(leg, "_perp_book", lambda: (0, 0))
+    assert leg.trade("buy", 10, lambda *a: None, 0, None) == 0.0 and leg.limit_hit
+
+
+def test_apertura_guarda_lo_comprado_si_el_basis_baja_del_piso(quoted, perp):
+    quoted.skew = 0.8                                               # basis de compra ≈ +0,5 %
+    real, n = ob._sign_and_send, {"n": 0}
+
+    def send(wallet, tx, *a, **k):
+        r = real(wallet, tx, *a, **k)
+        n["n"] += bool(tx.get("_swap"))
+        if n["n"] == 1:
+            quoted.skew = 0.0                                       # tras el primer tramo el pool se encarece
+        return r
+    ob._sign_and_send = send
+    try:
+        res = te.execute_open(CREDS, OPP, capital=200, leverage=1, spot_leg_factory=_fac(quoted),
+                              twap={"min_slices": 4, "min_basis": 0.10, "floor": 0.10})
+    finally:
+        ob._sign_and_send = real
+    assert res["ok"] and res["left_zone"] and len(res["swaps"]) == 1, res
+    assert res["filled_ratio"] == pytest.approx(1 / res["slices_plan"]["slices"], abs=0.02) and perp.short == pytest.approx(res["perp_qty"])
+
+
+def _zone_close(chain, perp, entry=2.05, spot_entry=1.98, **pos):
+    chain.bal[TOK] = 100 * 10 ** 18
+    perp.short = 100.0
+    return te.execute_close(CREDS, {**POS, "entry_price": entry, "spot_entry_price": spot_entry, **pos},
+                            spot_leg_factory=_fac(chain), twap={"min_slices": 4, "min_basis": -9, "zone": True})
+
+
+def test_cierre_en_zona_deja_el_precio_total_a_favor(quoted, perp):
+    res = _zone_close(quoted, perp)
+    assert res["ok"] and res["complete"] and len(res["exec"]["swaps"]) == 4, res
+    assert res["price_pnl"] > 0
+
+
+def test_cierre_fuera_de_zona_no_toca_las_piernas(quoted, perp):
+    res = _zone_close(quoted, perp, entry=2.001, spot_entry=2.0)
+    assert res["left_zone"] and not res["complete"] and not res["spot_sold"] and perp.short == 100
+
+
+def test_cerca_de_liquidacion_el_resto_sale_sin_limite(quoted, perp, monkeypatch):
+    real, n = ob._sign_and_send, {"n": 0}
+
+    def send(wallet, tx, *a, **k):
+        r = real(wallet, tx, *a, **k)
+        n["n"] += bool(tx.get("_swap"))
+        if n["n"] == 1:
+            quoted.skew = -0.6                                      # la zona se va tras el primer tramo
+        return r
+    monkeypatch.setattr(ob, "_sign_and_send", send)
+    monkeypatch.setattr(te, "near_liquidation", lambda *a: n["n"] >= 1)
+    res = _zone_close(quoted, perp, entry=2.012, spot_entry=1.995)
+    assert res["complete"] and perp.short == 0, (res.get("partial_note"), res["spot_sold"], perp.short, len(res["exec"]["swaps"]))
+
+
+def test_zona_perdida_a_mitad_del_cierre_deja_un_parcial(quoted, perp, monkeypatch):
+    real, n = ob._sign_and_send, {"n": 0}
+
+    def send(wallet, tx, *a, **k):
+        r = real(wallet, tx, *a, **k)
+        n["n"] += bool(tx.get("_swap"))
+        quoted.skew = -0.6 if n["n"] else 0.0
+        return r
+    monkeypatch.setattr(ob, "_sign_and_send", send)
+    res = _zone_close(quoted, perp, entry=2.012, spot_entry=1.995)
+    assert res["left_zone"] and res["spot_sold"] == pytest.approx(25) and perp.short == 75
+    assert "zona" in res["partial_note"] and res["price_pnl"] > 0
+
+
+def test_zone_rules_apagado_cierra_como_antes(quoted, perp, monkeypatch):
+    monkeypatch.setenv("ZONE_RULES", "0")
+    res = _zone_close(quoted, perp, entry=2.001, spot_entry=2.0)
+    assert res["complete"] and res["price_pnl"] < 0

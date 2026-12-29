@@ -1459,7 +1459,7 @@ function showExecConfirm(kind, meta) {
         ${riskNote}
         ${meta.early_close ? `<div class="exec-note exec-warn">${meta.early_close}</div>` : ''}
         ${kind === 'close' && isBsc ? '<div class="exec-note" id="close-preview">Calculando el resultado de precio…</div>' : ''}
-        ${isBsc ? `<div class="exec-note">On-chain: espera a que el basis ejecutable al tamaño del tramo sea favorable (hasta 6 h para abrir y basis ≥ 0 hasta 48 h para cerrar) y ejecuta por tramos de swap + short pareados cada 15 min, para que el pool se re-arbitre. «Ejecutar ya» en el progreso corta la espera.</div>` : ''}
+        ${isBsc ? `<div class="exec-note">On-chain: espera a que el basis ejecutable al tamaño del tramo sea favorable (hasta 6 h para abrir; hasta 48 h para cerrar sin perder en precio, según cómo entraste) y ejecuta por tramos de swap + short pareados cada 15 min, para que el pool se re-arbitre. «Ejecutar ya» en el progreso corta la espera.</div>` : ''}
         ${isCross || isBsc ? '' : `
         <label class="exec-twap"><input type="checkbox" id="exec-twap-on"> TWAP pareado (montos grandes)</label>
         <div class="exec-twap-cfg" id="exec-twap-cfg" style="display:none">
@@ -1597,7 +1597,9 @@ function _armedText(j) {
   const wait = j.params?.wait || {};
   const until = wait.deadline ? new Date(wait.deadline * 1000).toLocaleTimeString() : '—';
   const now = pr.basis_pct != null ? `${(+pr.basis_pct).toFixed(3)}%` : 'midiendo…';
-  return `Esperando basis para swap: actual <strong>${now}</strong> · umbral <strong>${(+wait.theta).toFixed(2)}%</strong> · vence ${until}`;
+  const theta = pr.theta ?? wait.theta;
+  const goal = wait.zone ? ' (precio total ≥ 0 según tu entrada)' : '';
+  return `Esperando basis para swap: actual <strong>${now}</strong> · umbral <strong>${(+theta).toFixed(2)}%</strong>${goal} · vence ${until}`;
 }
 
 async function fireJob(jobId) {

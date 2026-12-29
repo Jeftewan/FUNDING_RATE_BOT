@@ -31,6 +31,7 @@ import time
 import math
 import logging
 
+from analysis import exit_rule
 from exchanges.net import ccxt_proxy_params
 
 log = logging.getLogger("bot.exec")
@@ -911,6 +912,27 @@ def slice_pause(ctx, seconds: float, hot=None, tick=None) -> bool:
     return False
 
 
+# Zona favorable: si el pool no da el precio límite del tramo, se reintenta este rato antes de dejar el resto
+# para después (con la posición otra vez protegida).
+LIMIT_RETRY_S = 60
+LIMIT_WAIT_S = 15 * 60
+
+
+def limit_slice(leg, ctx, trade, wait_s: float, hot=None):
+    """Un tramo con precio límite. None = operó (o no tenía límite); "zone" = no hubo precio en `wait_s`;
+    "hot" = el mark va hacia la liquidación."""
+    waited = 0
+    while True:
+        trade()
+        if getattr(leg, "limit_hit", False) is not True or ctx.cancelled():
+            return None
+        if waited >= wait_s:
+            return "zone"
+        if slice_pause(ctx, LIMIT_RETRY_S, hot):
+            return "hot"
+        waited += LIMIT_RETRY_S
+
+
 def protection_spot_price(sl: float, offset: float = PROTECTION_SPOT_OFFSET) -> float:
     return sl * (1 - offset)
 
@@ -968,10 +990,14 @@ def place_protection(creds_by_exchange: dict, position: dict, ctx: ExecContext =
     if not base or not liq or liq <= base:
         return {"ok": False, "msg": f"No se pudo determinar entrada/liquidación (entry={base}, liq={liq})"}
     sl = float(perp_cli.price_to_precision(perp_sym, protection_price(base, liq)))
-    sp = protection_spot_price(sl)
+    # La venta del spot depende de cómo se entró: al precio que deja la operación en 0 si el SL llena peor.
+    # Sin precio de entrada del spot, o en CEX (no estudiado), a la distancia fija de siempre.
+    spot_entry = float(position.get("spot_entry_price") or 0)
+    by_entry = bool(exit_rule.enabled() and entry and spot_entry and position.get("spot_venue") == "bsc")
+    sp = exit_rule.sl_spot(spot_entry, entry, sl) if by_entry else protection_spot_price(sl)
     prot = {"status": "active", "sl_price": sl, "spot_price": sp, "liq_price": liq,
             "liq_source": liq_source, "entry_price": entry, "fraction": PROTECTION_LIQ_FRACTION,
-            "spot_offset": PROTECTION_SPOT_OFFSET, "placed_at": time.time(),
+            "spot_offset": round(1 - sp / sl, 6), "spot_by_entry": by_entry, "placed_at": time.time(),
             "perp": None, "spot": None, "errors": []}
     if anchor:
         prot["anchor"] = base
@@ -1725,6 +1751,9 @@ def _open_spot_perp(creds_by_exchange, opp, symbol, capital, leverage, dry_run,
         gone = _fire_guard(perp_cli, perp_sym, leg, "buy", plan["base_target"], twap, fire.get("min_basis"))
         if gone:
             return gone
+        if fire.get("floor") is not None:
+            twap["floor"] = floor = float(fire["floor"])
+            leg.limit_fn = lambda bid: exit_rule.max_buy_price(bid, floor)
     slices = max(1, int((twap or {}).get("slices") or 1))
     duration = float((twap or {}).get("duration_s") or 0)
     interval = duration / slices if slices > 1 else 0
@@ -1741,7 +1770,13 @@ def _open_spot_perp(creds_by_exchange, opp, symbol, capital, leverage, dry_run,
             # Objetivo acumulado: compensa slices que llenaron de menos.
             need = slice_target - state["spot_net"]
             if need > 0:
-                leg.trade("buy", need, on_fill, window, taker_ok)
+                stop = limit_slice(leg, ctx, lambda: leg.trade("buy", need, on_fill, window, taker_ok),
+                                   LIMIT_WAIT_S if state["spot_net"] else 0, lambda: near_liquidation(perp_cli, perp_sym))
+                if stop:
+                    state["left_zone"] = stop == "zone"
+                    state["partial_reason"] = ("el basis bajó del piso de entrada" if stop == "zone"
+                                               else "el precio se acercó a la liquidación entre tramos")
+                    break
             if i < slices - 1 and slice_pause(ctx, interval - (time.time() - t0),
                                               lambda: near_liquidation(perp_cli, perp_sym),
                                               getattr(leg, "recovery_tick", None)):
@@ -1775,6 +1810,9 @@ def _open_spot_perp(creds_by_exchange, opp, symbol, capital, leverage, dry_run,
                         f"{'deshecho' if unwound else 'NO deshecho — REVISA MANUALMENTE'}."),
                 "partial": partial}
 
+    if state.get("left_zone") and not state["spot_net"]:
+        return {"ok": False, "code": "BASIS_GONE", "basis_pct": None,
+                "msg": "El pool no dio el precio mínimo de entrada; sigue en espera"}
     if hedger.hedged <= 0:
         msg = str(error) if error else ("No se logró basis favorable ni llenar el spot en la "
                                         "ventana; abortado sin abrir posición")
@@ -1791,6 +1829,7 @@ def _open_spot_perp(creds_by_exchange, opp, symbol, capital, leverage, dry_run,
                                else f"Ejecución parcial: {state['partial_reason']}")
     res["filled_ratio"] = round(min(1.0, state["spot_net"] / base_target), 4) if base_target else None
     res["liquidation"] = liq
+    res["left_zone"] = bool(state.get("left_zone"))
     if onchain:
         res["slices_plan"] = twap
     return res
@@ -1926,6 +1965,9 @@ def _close_spot_perp(creds_by_exchange, position, dry_run, ctx, twap, spot_leg_f
         gone = _fire_guard(perp_cli, perp_sym, leg, "sell", spot_qty, twap, fire.get("min_basis"))
         if gone:
             return gone
+        zone = bool(fire.get("zone")) and exit_rule.applies(position)
+    else:
+        zone = False
     # Seguros primero: la venta límite bloquea la base (saldo libre) y el SL no
     # debe dispararse a mitad del cierre. Lo que ya llenaron cuenta como salida.
     prot_fill = {}
@@ -2008,7 +2050,24 @@ def _close_spot_perp(creds_by_exchange, position, dry_run, ctx, twap, spot_leg_f
     window = SPOT_LIMIT_TIMEOUT if slices == 1 else max(15, min(SPOT_LIMIT_TIMEOUT, interval * 0.8))
     if spot_to_sell and not actual_short:
         window = 0       # spot desnudo (el SL ya cerró el short): taker ya, sin esperar maker
+    # Zona favorable: cada tramo se vende solo si el precio TOTAL de la posición queda ≥ 0. Con un seguro ya llenado
+    # o el short incompleto cerrar pesa más que el precio.
+    if zone and actual_short >= perp_qty * 0.95 and not any(
+            float(prot_fill.get(k) or 0) > 0 for k in ("perp_filled", "spot_filled")):
+        se, pe = float(position["spot_entry_price"]), float(position["entry_price"])
+
+        def sell_limit(ask):
+            sold, closed = state["sold"], hedger.hedged
+            run = state["proceeds"] - se * sold
+            if closed:
+                run += closed * (pe - hedger.avg * (1 + exit_rule.PERP_FEE / 100))
+            return exit_rule.min_sell_price({
+                "spot_entry_price": se, "entry_price": pe, "spot_qty": spot_to_sell - sold,
+                "perp_qty": perp_to_close - closed,
+                "realized_price_pnl": float(position.get("realized_price_pnl") or 0) + run}, ask)
+        leg.limit_fn = sell_limit
     error = None
+    left_zone = False
     try:
         for i in range(slices):
             if ctx.cancelled():
@@ -2017,11 +2076,19 @@ def _close_spot_perp(creds_by_exchange, position, dry_run, ctx, twap, spot_leg_f
             need = spot_to_sell * (i + 1) / slices - state["sold"]
             if need > 0:
                 # Cerrar tiene prioridad: taker incondicional tras la ventana maker.
-                leg.trade("sell", need, on_fill, window, lambda *_: True)
+                sell = lambda: leg.trade("sell", need, on_fill, window, lambda *_: True)  # noqa: E731
+                stop = limit_slice(leg, ctx, sell, LIMIT_WAIT_S if state["sold"] else 0,
+                                   lambda: near_liquidation(perp_cli, perp_sym))
+                if stop == "zone":
+                    left_zone = True
+                    break
+                if stop == "hot":        # cerca de liquidación y sin seguros: el resto sale ya, a cualquier precio
+                    leg.limit_fn, interval = None, 0
+                    sell()
             if i < slices - 1 and interval and slice_pause(ctx, interval - (time.time() - t0),
                                                            lambda: near_liquidation(perp_cli, perp_sym),
                                                            getattr(leg, "recovery_tick", None)):
-                interval = 0     # sin seguros y cerca de liquidación: el resto sale ya
+                leg.limit_fn, interval = None, 0     # sin seguros y cerca de liquidación: el resto sale ya
     except ExecError as e:
         error = e
     except Exception as e:
@@ -2100,6 +2167,9 @@ def _close_spot_perp(creds_by_exchange, position, dry_run, ctx, twap, spot_leg_f
         res["exec"]["ignored_spot_error"] = ignored_error
     if error or ctx.cancelled():
         res["partial_note"] = str(error) if error else "Cancelado por el usuario"
+    elif left_zone and not res["complete"]:
+        res["left_zone"] = True
+        res["partial_note"] = "La zona favorable se fue; el resto sigue en espera"
     return res
 
 
