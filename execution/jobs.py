@@ -20,6 +20,8 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
+from analysis import exit_rule
+
 log = logging.getLogger("bot.jobs")
 
 _ACTIVE = ("queued", "running")
@@ -47,11 +49,30 @@ RECONCILE_MAX_AGE_DAYS = 7
 NOT_RECONCILED = "Interrumpido y NO reconciliado"
 
 
-def wait_params(side: str) -> dict:
-    """Espera de basis ejecutable antes del swap: lado, vencimiento y umbral."""
+# Resto de una apertura que se salió de la zona: sigue en espera si aún valen la pena el monto y el tiempo.
+REST_MIN_USD, REST_MIN_S = 50.0, 600
+
+
+def wait_params(side: str, pos: dict = None) -> dict:
+    """Espera de basis ejecutable antes del swap: lado, vencimiento y umbral. Con las reglas de zona, `floor` es la
+    basis mínima de cada tramo de compra y `zone` cambia el umbral de venta por el precio total ≥ 0 de `pos`."""
     buying = side == "buy"
-    return {"side": side, "deadline": time.time() + (PATIENT_ENTRY_WINDOW_S if buying else PATIENT_EXIT_WINDOW_S),
-            "theta": PATIENT_ENTRY_BASIS if buying else PATIENT_EXIT_BASIS}
+    out = {"side": side, "deadline": time.time() + (PATIENT_ENTRY_WINDOW_S if buying else PATIENT_EXIT_WINDOW_S),
+           "theta": PATIENT_ENTRY_BASIS if buying else PATIENT_EXIT_BASIS}
+    if buying and exit_rule.enabled():
+        out["floor"] = exit_rule.ENTRY_FLOOR
+    if not buying and pos and exit_rule.applies(pos):
+        out["zone"] = True
+    return out
+
+
+def zone_theta(pos: dict, read: dict):
+    """Basis de venta (%) desde la que cerrar `pos` no pierde en precio, con el perp de la lectura. None sin datos."""
+    if not pos or read.get("basis_pct") is None or not read.get("px") or not exit_rule.applies(pos):
+        return None
+    ask = read["px"] / (1 + read["basis_pct"] / 100)
+    need = exit_rule.min_sell_price(pos, ask)
+    return None if need is None else round((need / ask - 1) * 100, 4)
 
 
 def position_token(pos):
@@ -90,6 +111,8 @@ class JobRunner:
         threading.Thread(target=self._recover, daemon=True, name="jobs-recover").start()
         from execution.protection import ProtectionWatcher
         ProtectionWatcher(self).start()
+        from execution.exit_watch import ExitWatcher
+        ExitWatcher(self).start()
 
     # ── API ────────────────────────────────────────────────────────────
     def active_job(self, user_id):
@@ -164,8 +187,10 @@ class JobRunner:
                 if self._cancelled(jid):
                     self._update(jid, status="cancelled", error="Cancelado por el usuario")
                     return
-                if (job["kind"] == "close" or job["params"].get("topup_of")) \
-                        and not self._load_pos(job["params"]["position_id"]):
+                pos = None
+                if job["kind"] == "close" or job["params"].get("topup_of"):
+                    pos = self._load_pos(job["params"]["position_id"])
+                if (job["kind"] == "close" or job["params"].get("topup_of")) and not pos:
                     self._update(jid, status="cancelled", error="La posición ya no está activa")
                     return
                 if wait.get("force") and self._fire(job, reads=reads, first=first):
@@ -176,14 +201,17 @@ class JobRunner:
                 if not wait.get("force"):
                     probe = probe or self._make_probe(job)
                     read = probe.read()
+                    theta = zone_theta(pos, read) if wait.get("zone") else None
+                    theta = wait["theta"] if theta is None else theta
+                    read = {**read, "theta": theta}
                     entry = {"ts": round(time.time()), "basis_pct": read.get("basis_pct"),
                              "px": read.get("px"), "perp": read.get("perp")}
                     first = first or entry
                     reads = (reads + [entry])[-MAX_WAIT_READS:]
-                    self._update(jid, progress_json={"phase": "armed", **read, "theta": wait["theta"],
+                    self._update(jid, progress_json={"phase": "armed", **read, "zone": bool(wait.get("zone")),
                                                      "deadline": wait["deadline"], "first_read": first,
                                                      "reads": reads})
-                    if (read["basis_pct"] is not None and read["basis_pct"] >= wait["theta"]
+                    if (read["basis_pct"] is not None and read["basis_pct"] >= theta
                             and self._fire(job, read, reads=reads, first=first)):
                         return
             except Exception as e:
@@ -232,8 +260,14 @@ class JobRunner:
         read = p.get("fire_read")
         if not read:
             return p.get("twap") or None
-        return {**(p.get("twap") or {}), "min_slices": int(read.get("slices") or 1),
-                "min_basis": float(p["wait"]["theta"]) - FIRE_BASIS_MARGIN}
+        wait = p["wait"]
+        plan = {**(p.get("twap") or {}), "min_slices": int(read.get("slices") or 1),
+                "min_basis": float(wait["theta"]) - FIRE_BASIS_MARGIN}
+        if wait.get("floor") is not None:
+            plan.update(floor=float(wait["floor"]), min_basis=float(wait["floor"]))
+        if wait.get("zone"):          # el precio límite de cada tramo es el que manda; la guarda solo evita cancelar seguros
+            plan.update(zone=True, min_basis=float(read.get("theta", wait["theta"])))
+        return plan
 
     def _rearm(self, job, res):
         """El basis se fue entre el disparo y el primer tramo: nada se operó, sigue la espera."""
@@ -247,13 +281,48 @@ class JobRunner:
         timer.daemon = True
         timer.start()
 
+    def _arm_rest(self, job, kind, pos_id, **over):
+        """El precio salió de la zona a mitad de la ejecución: lo que falta queda como un job nuevo en espera, con el
+        mismo vencimiento. Job nuevo y no `_rearm`: los clientOrderId del anterior ya se usaron."""
+        p = {k: v for k, v in job["params"].items() if k not in ("fired_at", "fire_read", "first_read", "wait_reads")}
+        if float((p.get("wait") or {}).get("deadline") or 0) - time.time() < REST_MIN_S:
+            return None
+        with self.app.app_context():
+            return self.submit(job["user_id"], kind, {**p, "position_id": int(pos_id), **over})
+
+    def _arm_open_rest(self, job, res, pos_id):
+        left = float(job["params"].get("capital") or 0) * (1 - float(res.get("filled_ratio") or 0))
+        if not res.get("left_zone") or not pos_id or left < REST_MIN_USD:
+            return None
+        jid = self._arm_rest(job, "open", pos_id, capital=round(left, 2), topup_of=int(pos_id))
+        if jid:
+            res["partial_note"] = f"{res.get('partial_note') or 'Ejecución parcial'}; ${left:.0f} siguen en espera (job #{jid})"
+        return jid
+
     def _expire(self, job):
         sym = job["params"].get("symbol", "")
         msg = (f"{sym}: el basis no llegó al umbral en la ventana; no se abrió la posición."
                if job["kind"] == "open" else
-               f"{sym}: el basis no llegó al umbral en la ventana; la posición sigue abierta cobrando funding.")
+               f"{sym}: el precio no llegó al objetivo en la ventana; la posición sigue abierta.")
         self._update(job["id"], status="expired", error=msg)
-        self._alert(job["user_id"], sym, msg, severity="INFO", typ="EXEC_WAIT_EXPIRED")
+        action = None
+        if job["kind"] == "close":
+            # TAC #59: tres cierres vencieron en silencio y la posición siguió abierta hasta el hackeo del puente.
+            msg += self._close_cost(job)
+            action = {"kind": "WAIT_EXPIRED", "position_id": int(job["params"]["position_id"])}
+        self._alert(job["user_id"], sym, msg, severity="WARNING" if action else "INFO", typ="EXEC_WAIT_EXPIRED", action=action)
+
+    def _close_cost(self, job) -> str:
+        """Qué deja el precio si se cierra ya, con la última lectura de la espera."""
+        read = (job.get("progress") or {})
+        pos = self._load_pos(job["params"]["position_id"]) or {}
+        if not read.get("px") or read.get("basis_pct") is None:
+            return ""
+        out = exit_rule.close_now(pos, read["px"], read["px"] / (1 + read["basis_pct"] / 100))
+        if not out:
+            return ""
+        return (f" Cerrar ya deja {out['price_usd']:+.2f} USD de precio, con {float(pos.get('earned_real') or 0):+.2f} USD "
+                f"de funding cobrado.")
 
     def request_fire(self, job):
         """«Ejecutar ya»: la espera termina en el próximo ciclo, con swap."""
@@ -304,7 +373,7 @@ class JobRunner:
                     "created_at": job.created_at, "position_id": job.position_id,
                     "progress": dict(job.progress_json or {})}
 
-    def _alert(self, uid, symbol, msg, severity="CRITICAL", typ="EXEC_FAILURE"):
+    def _alert(self, uid, symbol, msg, severity="CRITICAL", typ="EXEC_FAILURE", action=None):
         if not self.worker or not self.worker.email_notifier:
             return
         ts = int(time.time())
@@ -313,6 +382,7 @@ class JobRunner:
                 "type": typ, "severity": severity, "symbol": symbol, "exchange": "",
                 "user_id": uid, "funding_ts": ts,
                 "dedup_key": f"{typ}_{symbol}_{uid}_{ts}", "message": msg,
+                **({"action": action} if action else {}),
             }])
         except Exception as e:
             log.warning(f"job alert failed: {e}")
@@ -416,6 +486,7 @@ class JobRunner:
         status = "done" if res.get("ok") else "failed"
         self._update(jid, status=status, result_json=_jsonable(res), position_id=pos_id,
                      error=None if res.get("ok") else res.get("msg"))
+        self._arm_open_rest(job, res, pos_id)
         sym = opp.get("symbol", "")
         if res.get("ok"):
             sl_txt = f". Seguros: SL {prot['sl_price']:g}" if prot and prot.get("ok") else ""
@@ -451,6 +522,7 @@ class JobRunner:
         status = "done" if res.get("ok") else "failed"
         self._update(jid, status=status, result_json=_jsonable(res), position_id=pos_id,
                      error=None if res.get("ok") else res.get("msg"))
+        self._arm_open_rest(job, res, pos_id)
         if res.get("ok"):
             pos = self._load_pos(pos_id) or {}
             self._alert(uid, sym, f"Apertura completada: +spot {res.get('spot_qty') or 0:g} / +short "
@@ -679,6 +751,10 @@ class JobRunner:
             return
 
         exit_fees = float(res.get("exit_fees_usd") or 0)
+        if res.get("left_zone") and not res.get("spot_sold") and not res.get("perp_closed") and not _protection_qty(res):
+            # La zona se fue entre la guarda y el primer tramo: los seguros ya se habían cancelado.
+            self._restore_protection(uid, pos, creds, p.get("token"))
+            return self._rearm(job, {"msg": res.get("partial_note")})
         if not res.get("spot_sold") and not res.get("perp_closed") and \
                 (res.get("partial_note") or not res.get("complete", True)):
             # Nada se ejecutó: es un fallo, no un cierre parcial (antes quedaba 'done' sin alerta).
@@ -707,6 +783,12 @@ class JobRunner:
             remaining = self._load_pos(pos["id"])
             if remaining:
                 self._restore_protection(uid, remaining, creds, p.get("token"))
+                if res.get("left_zone") and not _protection_qty(res):
+                    rest = self._arm_rest(job, "close", pos["id"])
+                    self._alert(uid, sym, f"Cierre a medias: vendidos {res.get('spot_sold') or 0:g} en zona favorable. El precio "
+                                f"salió de la zona; quedan {remaining.get('spot_qty') or 0:g} con sus seguros"
+                                + (f", en espera (job #{rest})." if rest else ". La espera venció: vuelve a pedir el cierre."),
+                                severity="INFO", typ="EXEC_DONE")
 
     def _apply_partial_close(self, pos, res, add_fees=0.0):
         from core.database import db

@@ -191,6 +191,8 @@ class EmailNotifier:
             lines.append("\n\U0001f7e1 Tasa negativa en el próximo pago — vigilar")
         elif alert_type == "CLOSE_SUGGESTED":
             lines.append("\n\U0001f534 *Cerrar: el funding esperado dejó de ser positivo*")
+        elif alert_type == "EXEC_WAIT_EXPIRED" and alert.get("action"):
+            lines.append("\n\U0001f7e1 *Venció la espera del cierre: decide si sigues esperando o cierras ya*")
         elif alert_type == "NAKED_SPOT":
             lines.append("\n\U0001f6a8 *SPOT SIN COBERTURA — actuar YA*")
         elif alert_type == "LIQUIDATION_RISK":

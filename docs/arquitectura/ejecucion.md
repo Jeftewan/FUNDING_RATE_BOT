@@ -16,7 +16,7 @@ a < 0.02 pp se prefiere la pausa más corta.
 
 **Entrada y salida** (`execution/jobs.py`, `exchanges/onchain_bsc.py`):
 - Siempre en espera (`armed`): basis ejecutable al tamaño del tramo ≥ 0.25 % para abrir (hasta 6 h,
-  `PATIENT_ENTRY_*`) y ≥ −0.15 % para cerrar (hasta 24 h, `PATIENT_EXIT_*`). Vence → `expired` + Telegram.
+  `PATIENT_ENTRY_*`) y ≥ 0 % para cerrar (hasta 48 h, `PATIENT_EXIT_*`). Vence → `expired` + Telegram.
   «Ejecutar ya» (`/api/exec/jobs/<id>/fire`) corta la espera. Sin parámetro `execution`.
 - Tramos de ≤ 0.15 % de impacto (máx. 6) **cada 15 min** (`SLICE_GAP`; antes 45 s), swap y short pareados.
 - Resultado a 2,100 USD: media +0.32 % por ida y vuelta vs +0.12 % con 45 s (fuga del funding 49 % vs 80 %);
@@ -27,7 +27,23 @@ a < 0.02 pp se prefiere la pausa más corta.
 - No pasan: ejecutar ya (pierde 0.09–0.31 pp), umbrales fijos distintos, umbral relativo al percentil del propio
   token, ventanas de entrada 2/24 h.
 
-**Seguros** (sin cambios salvo el spot desnudo): SL `STOP_MARKET` sobre MARK al 80 % del camino a liquidación, venta
+**Zona favorable** (2026-12-29, `analysis/exit_rule.py`, `ZONE_RULES`; 0 = reglas de arriba tal cual). Resultado de precio =
+b0 − b1·r − comisiones (b = perp/spot − 1; r = precio de salida / entrada). Solo BSC:
+- **Entrada**: dispara igual (≥ 0,25 %), pero cada tramo exige basis ≥ 0,10 % (`ENTRY_FLOOR`; paga las comisiones del perp). La
+  guarda de disparo también pasa a 0,10. Un tramo que no cabe reintenta cada minuto hasta 15 min (`limit_slice`); luego se guarda
+  lo comprado con sus seguros y el resto (≥ 50 USD) queda como job nuevo `topup_of` con el mismo vencimiento.
+- **Salida**: si se entró con el perp por encima del spot (`applies`), la espera y cada tramo exigen precio **total** ≥ 0, con lo ya
+  realizado. Si la zona se va: parcial, seguros repuestos y resto en espera. Entrada con basis ≤ 0: regla anterior (basis ≥ 0).
+- **Precio mínimo del swap**: `BscSpotLeg.limit_fn` fija el mínimo recibido con el perp del momento (máx. 0,2 % de tolerancia). Si el
+  pool no lo da, no se envía nada (`limit_hit`). No son órdenes límite Kyber: esas pierden (`paired_limit_study_20261110.md`).
+- **Sin límite**: SL, ADL, spot desnudo, cerca de liquidación (`near_liquidation`), «Ejecutar ya» y «Cerrar ya».
+- **SL**: mismo nivel; la venta del spot va al precio que deja la operación en 0 si el SL llena 0,5 % peor (`sl_spot`, acotado entre
+  −0,5 % y +1 % del SL). Los seguros ya puestos no cambian hasta que se reponen.
+- **Vence la espera de un cierre**: aviso con lo que deja cerrar ya y botones «Seguir esperando» / «Cerrar ya».
+- **Vigilante** (`execution/exit_watch.py`, `EXIT_WATCH=1`): por posición BSC sin ejecución en curso, cotiza cada minuto y avisa
+  (`EXIT_ZONE`) tras 3 lecturas seguidas en zona. Verde: además se agotó el funding; amarillo: aún puede pagar (máx. 1 al día).
+
+**Seguros** (sin cambios salvo el spot desnudo y el precio de arriba): SL `STOP_MARKET` sobre MARK al 80 % del camino a liquidación, venta
 límite Kyber a sl·(1 − 0.5 %), caso B con short suelto (TP −20 % / 1 h).
 - Spot desnudo tras el SL: **siempre 4 tramos cada 10 min** (`EXIT_SLICES`, `EXIT_SLICE_GAP`; antes 4 seguidos con
   10 s): +0.05/+0.07 pp a 1x y 2x, también en estrés (SL llena 1.5 % sobre el trigger y el swap paga 1 % extra).

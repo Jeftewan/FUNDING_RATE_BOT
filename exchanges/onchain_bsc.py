@@ -57,6 +57,7 @@ MAX_PRICE_IMPACT_EXIT = 0.05      # vender spot desnudo (short ya cerrado): peor
 # el precio sigue cayendo (0.0277 → 0.0071 en 10 min) → tramos seguidos (naked_exit(fast=True)).
 EXIT_SLICES = 4
 EXIT_SLICE_GAP = 10 * 60
+LIMIT_REQUOTES = 2                # recotizaciones para ajustar el mínimo recibido al precio límite
 EXIT_SLIPPAGE = 0.003
 ONCHAIN_MAX_BASIS = 0.005         # compra on-chain hasta 0.5% sobre el perp bid (incluye fee del DEX)
 MIN_LIQUIDITY_USD = 200_000       # liquidez mínima del token (lista Alpha)
@@ -268,6 +269,10 @@ class SwapReverted(RuntimeError):
     pass
 
 
+class PriceLimit(RuntimeError):
+    """El pool no da el precio límite del tramo: no se envió nada."""
+
+
 class BroadcastError(RuntimeError):
     pass
 
@@ -390,6 +395,11 @@ class BscSpotLeg:
         self.swaps = []       # cada swap: cotizado, mínimo, impacto y canal (auditoría)
         self._last_impact = None
         self._perp_ref = None  # perp bid/ask justo antes del swap: basis por tramo (auditoría)
+        # Zona favorable (analysis/exit_rule.py): fn(perp bid/ask) → precio límite del tramo. El swap sale con ese
+        # mínimo recibido o no sale; `limit_hit` dice que el último trade() no operó por eso.
+        self.limit_fn = None
+        self.limit_hit = False
+        self._limit = None
 
     def naked_exit(self, fast: bool = False):
         """El SL (o una liquidación) ya cerró el short: vender pesa más que el precio
@@ -432,6 +442,8 @@ class BscSpotLeg:
         """Swap normal con tolerancia corta: si revierte, recotiza y reintenta. Agotados
         los intentos aborta; el perp se cubre después del swap, así que no hay exposición."""
         for attempt in range(SWAP_RETRIES + 1):
+            if attempt and self.limit_fn:      # el perp se movió mientras tanto: el límite también
+                self._set_limit("sell" if dst.lower() == USDT.lower() else "buy")
             try:
                 return self._swap(src, src_dec, dst, dst_dec, amount_in)
             except SwapReverted as e:
@@ -439,6 +451,33 @@ class BscSpotLeg:
                     raise
                 log.warning(f"swap {self.token.get('symbol')} revertido, recotizando: {e}")
                 time.sleep(SWAP_RETRY_WAIT)
+
+    def _set_limit(self, side: str):
+        """Precio límite del tramo con el perp de ahora. Sin lectura del perp no hay límite que valga: no se opera."""
+        if not self.limit_fn:
+            self._limit = None
+            return
+        ref = self._perp_book()[0 if side == "buy" else 1]
+        self._limit = self.limit_fn(ref) if ref else None
+        if not self._limit:
+            raise PriceLimit("sin precio del perp para fijar el límite")
+        self._perp_ref = ref
+
+    def _within_limit(self, q, amt_wei, src_dec, dst, dst_dec, requote):
+        """Cotización con el mínimo recibido en el precio límite, o PriceLimit si el pool no lo da."""
+        selling = dst.lower() == USDT.lower()
+        a_in = from_wei(amt_wei, src_dec)
+        need = a_in * self._limit if selling else a_in / self._limit
+        for _ in range(LIMIT_REQUOTES + 1):
+            out = from_wei(int(q.get("to_amount") or 0), dst_dec)
+            floor = from_wei(int(q.get("min_out") or 0), dst_dec)
+            if floor >= need:
+                return q
+            slip = math.floor((1 - need / out) * 10_000) / 10_000 if out > 0 else 0.0     # en puntos básicos, hacia abajo
+            if slip < 0.0001:
+                break
+            q = requote(min(slip, self.max_slippage))
+        raise PriceLimit(f"el pool da {out:g} y el límite pide {need:g}")
 
     def _swap(self, src, src_dec, dst, dst_dec, amount_in: float, allow_public: bool = None):
         """Ejecuta un swap y devuelve (in_real, out_real, tx_hash).
@@ -459,6 +498,9 @@ class BscSpotLeg:
             self._ensure_allowance(src, amt_wei, q["spender"])
             q = self.agg.swap_tx(src, dst, amt_wei, self.address, self.max_slippage, self.max_impact)
         impact = self._impact_vs_mid(src, src_dec, dst, dst_dec, amt_wei, q)
+        if self._limit and not self.naked:
+            q = self._within_limit(q, amt_wei, src_dec, dst, dst_dec, lambda slip: self.agg.swap_tx(
+                src, dst, amt_wei, self.address, slip, self.max_impact))
         if impact is None:
             impact = q.get("price_impact")
         if impact is not None and impact > self.max_impact:
@@ -489,7 +531,8 @@ class BscSpotLeg:
                            "measured": "receipt" if src.lower() in d and dst.lower() in d else "balance",
                            "quoted_out": from_wei(int(q["to_amount"]), dst_dec) if q.get("to_amount") else None,
                            "min_out": from_wei(int(q["min_out"]), dst_dec) if q.get("min_out") else None,
-                           "slippage": self.max_slippage, "perp_ref": self._perp_ref, "ts": time.time()})
+                           "slippage": self.max_slippage, "limit_px": self._limit,
+                           "perp_ref": self._perp_ref, "ts": time.time()})
         return spent, got, txh
 
     def _impact_vs_mid(self, src, src_dec, dst, dst_dec, amt_wei, q):
@@ -539,6 +582,22 @@ class BscSpotLeg:
     def trade(self, side, target_base, on_fill, window, taker_ok):
         if target_base <= 0 or self.ctx.cancelled():
             return 0.0
+        self.limit_hit = False
+        if self.naked:
+            return self._trade(side, target_base, on_fill)
+        try:
+            self._set_limit(side)
+            return self._trade(side, target_base, on_fill)
+        except (PriceLimit, SwapReverted) as e:
+            if not self._limit and isinstance(e, SwapReverted):
+                raise                          # sin límite, agotar los reintentos sigue siendo un error
+            log.info(f"on-chain {self.token['symbol']} {side}: fuera de la zona, no opera ({e})")
+            self.limit_hit = True
+            return 0.0
+        finally:
+            self._limit = None
+
+    def _trade(self, side, target_base, on_fill):
         tok, dec = self.token["address"], self.token["decimals"]
         if side == "buy":
             pb = self._perp_book()[0]

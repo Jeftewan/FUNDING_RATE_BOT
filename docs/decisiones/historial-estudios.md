@@ -2,6 +2,35 @@
 
 Orden: más reciente primero. Cada sección conserva el texto original.
 
+## Zona favorable en entrada, salida y SL (2026-12-29, mismo PR)
+
+Pre-registro `reports/prereg_zona_20261229.md` → `reports/zone_study_20261229.md`. Decisión del usuario: que todas las entradas y salidas
+usen la zona favorable; el estudio solo podía frenarla. 125.117 señales; mismos datos de la exploración y motor sin calibrar: indicativo.
+
+- **Por operación**: precio ≥ 0 en 86 % (hoy 28 %), neto 3,04 % (hoy 2,45), pero entra en 42 % de las señales (hoy 71 %) y la espera
+  p90 de salida sube de 43 a 98 h. La venta del spot en el SL deja el precio mediano en +0,06 % (hoy −1,70).
+- **En cartera no rinde más**: −0,06 pp/mes antes de octubre y −0,08 después. Peor 1 %: −1,04 pp → el freno (−0,2 pp en ambos periodos o
+  −2 pp de cola) **no se activa** y `ZONE_RULES` queda en 1.
+- **Reserva**: sin BULLA el peor 1 % empeora 4,71 pp (−16,76 frente a −12,05), más que el límite de 2. El pre-registro pedía correr con y sin
+  BULLA pero no decía cuál decide; el script, commiteado antes de correr, usa la serie completa. El deterioro viene del piso de entrada.
+- **Transferir margen se mantiene**: sin ella el SL salta en 27 % de las operaciones y el peor 1 % por operación pasa de −6 a −23.
+- **Salir en cada aviso amarillo rinde menos**: 2,70 % por operación frente a 3,04, y peor 1 % de cartera −26,45.
+
+## Salida favorable según la entrada (2026-12-29)
+
+Pre-registro `reports/prereg_salida_favorable_20261229.md` → `reports/exit_target_study_20261229.md`. Idea del usuario: cerrar solo
+cuando la pierna ganadora supere a la perdedora. Con la misma cantidad, `precio = b0 − b1·r` (b = perp/spot − 1; r = salida / entrada).
+
+- **En real** (13 normales desde 2026-10-20): el precio costó 52 USD de 127 de funding; 2 de 13 cerraron con precio ≥ 0. Entre el
+  disparo y el llenado se pierden 0,21 pp (mediana, 7 cierres). Un pico de basis de +0,29 pp queda en +0,10 a los 15 min.
+- **Calibración** (`exit_target_calib.py`): error 0,113 pp frente a 0,10 → **no calibra**. Causa visible: `alpha_cost.csv` guarda el
+  costo de hoy y se aplica a todo el histórico (VELVET 0,88 % frente a 0,3–0,56 en las esperas). Además TAC, retirado, no tiene velas.
+- **Ninguna variante pasa.** Precio ≥ 0 sin plazo: +0,34 pp por operación, pero 3/4 es funding de quedarse más días; por 30 días de
+  cupo rinde 2,45 % frente a 2,62. Objetivo con tope p90 y freno: igual que hoy. Desde el primer pago ≤ 0: −0,26 pp. Cada tramo de
+  venta con su basis: +0,06 pp por operación, sin mejora en cartera. Cada tramo de compra: −0,04 pp.
+- **La entrada pesa más que la salida**: neto por operación 1,76 % con b0 ≤ 0 y 4,44 % con b0 > 0,5.
+- A producción va solo el aviso del diálogo de cierre (`GET /api/close_preview/<id>`), que no cambia órdenes.
+
 
 ## Motor corregido, castigo, salidas forzadas, reentrada, consenso y acciones v2 (2026-12-28, mismo PR)
 

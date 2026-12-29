@@ -855,10 +855,10 @@ def init_routes(app, state_manager, scanner_worker, config, defi_manager=None, d
         from exchanges import onchain_bsc
         return lambda pc, ps, ctx: onchain_bsc.BscSpotLeg(wallet, token, ctx, pc, ps)
 
-    def _execution_wait(spot_venue, side):
+    def _execution_wait(spot_venue, side, pos=None):
         """On-chain siempre espera basis ejecutable (reports/exec_study_*); «Ejecutar ya» la corta."""
         from execution.jobs import wait_params
-        return wait_params(side) if spot_venue == "bsc" else None
+        return wait_params(side, pos) if spot_venue == "bsc" else None
 
     @app.route("/api/execute_open", methods=["POST"])
     @auth_required
@@ -1121,7 +1121,7 @@ def init_routes(app, state_manager, scanner_worker, config, defi_manager=None, d
                                  twap=_parse_twap(data.get("twap")))
         return jsonify(out), code
 
-    def _start_close(uid, pos_id, dry_run=False, twap=None):
+    def _start_close(uid, pos_id, dry_run=False, twap=None, force=False):
         """Cierre auto de una posición (ruta HTTP y botón de Telegram) → (dict, status)."""
         from exchanges import trade_executor as texec
         dbp = get_db_persist()
@@ -1169,7 +1169,9 @@ def init_routes(app, state_manager, scanner_worker, config, defi_manager=None, d
 
         if not job_runner:
             return {"ok": False, "msg": "Runner de ejecución no disponible"}, 503
-        wait = _execution_wait(pos.get("spot_venue"), "sell")
+        wait = _execution_wait(pos.get("spot_venue"), "sell", pos)
+        if wait and force:
+            wait["force"] = True
         if job_runner.active_job_for_position(uid, db_pos_id, include_armed=True):
             return {"ok": False, "msg": "Esta posición ya tiene una ejecución (cierre o «Completar "
                     "apertura») en curso o en espera; cancélala antes de cerrar."}, 200
@@ -1184,6 +1186,30 @@ def init_routes(app, state_manager, scanner_worker, config, defi_manager=None, d
         log.info(f"Exec job #{jid} close pos={db_pos_id} user={uid}")
         return {"ok": True, "job_id": jid}, 200
 
+    @app.route("/api/close_preview/<int:position_id>")
+    @auth_required
+    def api_close_preview(position_id):
+        """Qué deja el precio si se cierra ahora, frente a la entrada (analysis/exit_rule.py). Solo lee cotizaciones;
+        solo posiciones con spot en BSC."""
+        from analysis.exit_rule import close_now
+        from core.db_models import UserPosition
+        from execution.jobs import position_token
+        uid = get_current_user_id()
+        if not uid or not get_db_persist() or not job_runner:
+            return jsonify({"ok": False, "msg": "No disponible"}), 400
+        row = UserPosition.query.filter_by(id=position_id, user_id=uid, status="active").first()
+        pos = get_db_persist()._pos_to_dict(row) if row else {}
+        if pos.get("spot_venue") != "bsc" or not pos.get("spot_qty"):
+            return jsonify({"ok": False, "msg": "Sin cotización on-chain para esta posición"})
+        try:
+            read = job_runner._make_probe({"kind": "close", "user_id": uid, "params": {
+                "position_id": position_id, "token": position_token(pos) or {}}}).read()
+        except Exception as e:
+            log.warning(f"close_preview {position_id}: {e}")
+            return jsonify({"ok": False, "msg": "No se pudo cotizar"})
+        out = close_now(pos, read.get("px"), read.get("perp"))
+        return jsonify({"ok": bool(out), **(out or {"msg": "Faltan los precios de entrada"})})
+
     # ── Telegram: webhook de botones (notifications/tg_actions.py) ──────
     @app.route("/api/tg/hook/<int:hook_uid>", methods=["POST"])
     def api_tg_hook(hook_uid):
@@ -1193,8 +1219,8 @@ def init_routes(app, state_manager, scanner_worker, config, defi_manager=None, d
             return jsonify({"ok": False}), 503
         from notifications import tg_actions
 
-        def start_close(uid, pos_id):
-            out, _ = _start_close(uid, pos_id)
+        def start_close(uid, pos_id, force=False):
+            out, _ = _start_close(uid, pos_id, force=force)
             return bool(out.get("ok")), out.get("msg", ""), out.get("job_id")
 
         code = tg_actions.handle_update(hook_uid, flask_req.get_json(silent=True) or {},
