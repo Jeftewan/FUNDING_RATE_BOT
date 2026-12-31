@@ -413,6 +413,63 @@ def step_liq(only, workers=24, scan=False):
         list(ex.map(run, todo))
 
 
+def intra_day(p, day, fees, sig, n=4):
+    """`n` lecturas del día en los cuantiles de la comisión horaria (0–20 h UTC). None = fallo de red."""
+    f = fees[:ANCHOR_HOUR]
+    if sum(f) <= 0:
+        return []
+    cum, want = [sum(f[:i + 1]) / sum(f) for i in range(len(f))], []
+    for k in range(n):
+        q = (k + .5) / n
+        h = next(i for i, c in enumerate(cum) if c >= q)
+        lo = cum[h - 1] if h else 0
+        want.append(day + (h + (q - lo) / (cum[h] - lo)) * HOUR)
+    sigs, before = [], sig                                      # todas las operaciones del día, hacia atrás desde el ancla
+    for _ in range(25):
+        s = rpc("getSignaturesForAddress", [p["id"], {"before": before, "limit": 1000}])
+        if s is None:
+            return None
+        sigs += [z for z in s if not z["err"]]
+        if len(s) < 1000 or s[-1]["blockTime"] < want[0] - HOUR:
+            break
+        before = s[-1]["signature"]
+    got = []
+    for t in want:
+        for z in sorted((z for z in sigs if abs(z["blockTime"] - t) <= 1.5 * HOUR), key=lambda z: abs(z["blockTime"] - t))[:8]:
+            tx = rpc("getTransaction", [z["signature"], {"encoding": "json", "maxSupportedTransactionVersion": 1}], tries=3)
+            ev = None
+            for l in ((tx or {}).get("meta") or {}).get("logMessages") or []:
+                if l.startswith("Program data: "):
+                    ev = parse_event(base64.b64decode(l[14:]), p) or ev
+            if ev:
+                got.append([z["blockTime"], ev["D"], ev["px"], ev["fee"]])
+                break
+    return got
+
+
+def step_intra(only, workers=24):
+    """Lecturas intradía de los pool-día en posición (`yield_study.py --held`)."""
+    held, anchors, P = load(OUT / "held.json"), load(OUT / "anchors.json"), {p["id"]: p for p in pools(only)}
+    f, lock, done, t0 = OUT / "liq_intra.json", threading.Lock(), [0], time.time()
+    state = load(f, {})
+    todo = [(k, *k.split("|")) for k in held if k not in state and k.split("|")[0] in P and k.split("|")[1] in anchors]
+    print("pool-día pendientes", len(todo), flush=True)
+
+    def run(z):
+        k, i, d = z
+        r = intra_day(P[i], int(d), held[k], anchors[d]["sig"])
+        with lock:
+            if r is not None:
+                state[k] = r
+            done[0] += 1
+            if done[0] % 25 == 0 or done[0] == len(todo):
+                save(f, state)
+                print(f"intra {done[0]}/{len(todo)} {round((time.time() - t0) / 60, 1)} min", flush=True)
+
+    with ThreadPoolExecutor(workers) as ex:
+        list(ex.map(run, todo))
+
+
 def step_check(only):
     """Cobertura y contraste: tasa de comisión del evento contra la nominal; precio del evento contra el perp."""
     print("venue sym tvl dias_vol dias_liq D_mediana D_hoy/D_med fee_evento/nominal px/perp")
@@ -431,7 +488,7 @@ def step_check(only):
               round(med(D)), round(med(D[-9:]) / med(D), 2), round(med(fr), 2) if fr else "-", round(med(pr), 4) if pr else "-")
 
 
-STEPS = {"pools": step_pools, "filter": step_filter, "vol": step_vol, "perp": step_perp, "anchors": step_anchors, "scan": lambda only: step_liq(only, scan=True), "liq": step_liq, "check": step_check}
+STEPS = {"pools": step_pools, "filter": step_filter, "vol": step_vol, "perp": step_perp, "anchors": step_anchors, "scan": lambda only: step_liq(only, scan=True), "liq": step_liq, "intra": step_intra, "check": step_check}
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()

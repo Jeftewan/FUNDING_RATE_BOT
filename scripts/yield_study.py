@@ -9,6 +9,7 @@ import argparse
 import collections
 import json
 import math
+import os
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -104,7 +105,7 @@ def signals(s, nd):
     return out
 
 
-def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None):
+def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None, held=None):
     """Una trayectoria horaria. → (equity por hora desde `start_day`, ganancia sobre el piso por activo, estadísticas)."""
     n0, nh = start_day * 24, nd * 24
     cash, pos, cool = capital, {}, {}
@@ -122,8 +123,10 @@ def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None):
             q["pnl"] += -q["short"] * (pp - q["pp"]) / q["pp0"] + q["short"] * q["pp"] / q["pp0"] * s["fu"][h]
             q["pp"] = pp
             own = q["r"].density(q["x"]) * q["size"]             # comisión con la densidad del tramo de partida
-            Dp = s["Dt"][d] * rival
-            fee = s["fee_h"][h] * own / (Dp + own) if own and Dp > 0 else 0
+            # con varias lecturas en el día (`Dk`), promedio de la parte propia en cada una
+            fee = s["fee_h"][h] * _share(own, s.get("Dk", {}).get(d) or (s["Dt"][d],), rival) if own else 0
+            if held is not None:
+                held.add((s["id"], d))
             q["fee"] += fee
             q["x"] = x
             val = q["r"].value(x) * q["size"]
@@ -182,11 +185,16 @@ def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None):
     return eq, dict(by), dict(st)
 
 
+def _share(own, Ds, rival):
+    return sum(own / (D * rival + own) for D in Ds) / len(Ds)
+
+
 def _mtm(q):
     return q["r"].value(q["x"]) * q["size"] - q["size"] + q["pnl"] + q["fee"]
 
 
 T0 = 0
+INTRA = os.environ.get("YIELD_INTRA", "1") == "1"      # usar las lecturas intradía de los días en posición
 
 
 def prepare(kind="tradfi"):
@@ -196,7 +204,13 @@ def prepare(kind="tradfi"):
     nd = 150
     T0 = d_end - nd * DAY
     S = [s for s in (load_pool(p, T0, nd) for p in meta["pools"] if p["kind"] == kind) if s is not None and (~np.isnan(s["D"])).sum() >= WARM]
+    intra = json.loads((OUT / "liq_intra.json").read_text()) if INTRA and (OUT / "liq_intra.json").exists() else {}
     for s in S:
+        s["Dk"] = {}
+        for d in range(nd):
+            e = intra.get(f"{s['id']}|{T0 + d * DAY}")
+            if e:
+                s["Dk"][d] = [z[1] for z in e]
         s["Dt"] = _ffill(_ffill(s["D"], 3)[::-1], 3)[::-1]        # densidad REAL del día: solo para lo que se cobra, no para decidir
         s["Dt"] = np.where(np.isnan(s["Dt"]), np.inf, s["Dt"])
     return S, [signals(s, nd) for s in S], nd
@@ -209,6 +223,15 @@ def _one(a):
 
 
 _CACHE = {}
+
+
+def _held(a):
+    kind, P, capital, start, rival = a
+    S, sig, nd = _CACHE.get(kind) or _CACHE.setdefault(kind, prepare(kind))
+    h = set()
+    run(S, sig, P, capital, start, nd, rival, held=h)
+    fee = {s["id"]: s["fee_h"] for s in S}
+    return [(i, T0 + d * DAY, [float(x) for x in fee[i][d * 24:d * 24 + 24]]) for i, d in h]
 
 
 def boot(w, floor, n=4000, seed=7):
@@ -238,6 +261,7 @@ def summarize(rs, capital):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", action="store_true")
+    ap.add_argument("--held", action="store_true", help="escribe los pool-día en posición (insumo de yield_dataset --step intra)")
     a = ap.parse_args()
     cases = {"base": ("tradfi", BASE, 5000, 1.0)}
     if not a.base:
@@ -256,6 +280,13 @@ def main():
             "100.000 USD": ("tradfi", BASE, 100_000, 1.0),
         }
     t = time.time()
+    if a.held:
+        jobs = [(k, P, c, WARM + o, rv) for n, (k, P, c, rv) in cases.items() for o in range(7) if n in ("base", "rival +50 %", "25.000 USD", "100.000 USD")]
+        with ProcessPoolExecutor(6) as ex:
+            H = {f"{i}|{d}": f for r in ex.map(_held, jobs) for i, d, f in r}
+        (OUT / "held.json").write_text(json.dumps(H))
+        print("pool-día en posición", len(H))
+        return
     jobs = [(n, (k, P, c, WARM + o, rv)) for n, (k, P, c, rv) in cases.items() for o in range(7)]
     with ProcessPoolExecutor(6) as ex:
         res = list(ex.map(_one, [j for _, j in jobs]))
@@ -277,7 +308,7 @@ def main():
     if "rival +50 %" in out:
         g = {"1 rendimiento": b["apr"] >= BASE.floor + BASE.premium, "2 IC": b["lo"] > BASE.floor, "3 riesgo": b["worst"] >= -.02 and b["dd"] >= -.05,
              "4 concentración": b["top_share"] <= .5, "5 rival": out["rival +50 %"]["apr"] > BASE.floor}
-        print("PUERTA", g, "→", "PASA" if all(g.values()) else "NO PASA", "| objetivo 20 %:", b["apr"] >= .2)
+        print("PUERTA", g, "->", "PASA" if all(g.values()) else "NO PASA", "| objetivo 20 %:", b["apr"] >= .2)
     print(f"{time.time()-t:.0f} s")
 
 

@@ -66,3 +66,9 @@ rendimiento > 60 % anual antes de reportarlo.
 - Control de la hora (12 pools de más volumen, 3 días, 6 horas; 36 pares): densidad de las 21:00 UTC frente a la de la sesión (15, 18 y 20 h): mediana 1,003; media
   geométrica 0,92, IC 90 % [0,69; 1,14]. No se detecta sesgo, pero una lectura suelta tiene mucho ruido (desviación 0,84 en log), sobre todo en pools
   delgados. La señal promedia 14 días y lo cobrado usa lecturas de otros días.
+- **Tercera adenda (19:00, DESPUÉS de una primera corrida; se declara).** Con una lectura diaria la base dio 59,7 % anual (IC 90 % 30,9–82,9), 22,8 % con rival +50 %. La
+  revisión contraria la rechazó como cifra final: 10 pool-día aportan el 31 % de las comisiones y, si ninguna lectura puede ser menor que la mediana de los
+  días vecinos, el resultado cae de 69 % a 24 % (compuesto). Valorar al precio del perp o quitar horas con precio absurdo no lo reduce.
+- Corrección, fijada antes de verla: en **todos** los pool-día en posición (base, rival, 25.000 y 100.000 USD), 4 lecturas en los cuantiles 12,5/37,5/62,5/87,5 de
+  la comisión horaria; la parte propia es el promedio de `propio/(D+propio)`. Las señales no cambian (siguen con la lectura diaria previa). **La puerta se juzga con esta
+  versión**, sea mejor o peor. Reglas, costos y umbrales no cambian.
