@@ -30,10 +30,12 @@ RAY = "https://api-v3.raydium.io"
 ORCA = "https://api.orca.so/v2/solana"
 HOUR, DAY = 3600, 86400
 DAYS = 150
+GECKO_RATE = 0.16               # medido: unas 10 llamadas por minuto
 ANCHOR_HOUR = 21                 # UTC: cierre de la sesión de EE. UU., cuando se concentra el volumen
 STABLE = {"USDC", "USDT", "USDG", "USD1", "PYUSD"}
 CRYPTO = {"SOL": "SOLUSDT", "WSOL": "SOLUSDT", "CBBTC": "BTCUSDT", "WBTC": "BTCUSDT", "WETH": "ETHUSDT",
           "ETH": "ETHUSDT", "ZEC": "ZECUSDT", "HYPE": "HYPEUSDT"}
+SCAN, READ_D, FULL_D = 6, 100_000, 200_000   # días entre lecturas del barrido; USD de densidad para leer a diario (1 o 3 veces)
 MIN_VOL_14D = 50_000             # USD/día en la mejor ventana de 14 días: por debajo no pudo ser elegible
 B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 SWAP_RAY = hashlib.sha256(b"event:SwapEvent").digest()[:8]
@@ -52,7 +54,13 @@ class Limiter:
             self.next[key] = t + 1 / per_s
         time.sleep(max(0, t - time.time()))
 
+    def pause(self, key, s):
+        """Un 429 frena todo el método, no solo el hilo que lo recibió."""
+        with self.lock:
+            self.next[key] = max(self.next[key], time.time() + s)
 
+
+RPC_RATE = {"getBlock": 0.45}    # por segundo; el RPC declara 6 por ventana de 10 s (10 en los demás métodos usados)
 LIM = Limiter()
 
 
@@ -68,6 +76,9 @@ def http(url, body=None, key=None, per_s=5.0, tries=5, timeout=40):
             err = e
             if e.code in (400, 404):
                 return None
+            if e.code == 429:
+                LIM.pause(key or url.split("/")[2], 11)
+                continue
         except Exception as e:
             err = e
         time.sleep(min(30, 2 ** i))
@@ -77,7 +88,7 @@ def http(url, body=None, key=None, per_s=5.0, tries=5, timeout=40):
 
 def rpc(method, params, tries=5):
     for i in range(tries):
-        r = http(RPC, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, key=method, per_s=3.5)
+        r = http(RPC, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, key=method, per_s=RPC_RATE.get(method, 0.85))
         if r and "result" in r:
             return r["result"]
         if r and (r.get("error") or {}).get("code") in (-32007, -32009, -32004):   # slot sin bloque
@@ -194,18 +205,47 @@ def step_pools(_):
         if not nx:
             break
         cur = f"&next={nx}"
-    for mint in list(mints):                       # todos los pools de cada mint, también los hoy vacíos
-        r = http(f"{RAY}/pools/info/mint?mint1={mint}&poolType=concentrated&poolSortField=default&sortType=desc&pageSize=100&page=1")
-        for x in ((r or {}).get("data") or {}).get("data", []):
-            add_ray(x)
-        r = http(f"{ORCA}/pools?token={mint}&size=50")
-        for x in (r or {}).get("data", []):
-            if mint in (x["tokenMintA"], x["tokenMintB"]):
-                add_orca(x)
+    urls = []                                      # todos los pools de cada mint, también los hoy vacíos
+    for m in list(mints):
+        urls += [(m, f"{RAY}/pools/info/mint?mint1={m}&poolType=concentrated&poolSortField=default&sortType=desc&pageSize=100&page=1"),
+                 (m, f"{ORCA}/pools?token={m}&size=50")]
+    with ThreadPoolExecutor(6) as ex:
+        res = list(ex.map(lambda z: http(z[1]), urls))
+    for (mint, u), r in zip(urls, res):
+        if r is None:
+            raise SystemExit(f"sin respuesta: {u}")
+        if u.startswith(RAY):
+            for x in (r.get("data") or {}).get("data", []):
+                add_ray(x)
+        else:
+            for x in r.get("data", []):
+                if mint in (x["tokenMintA"], x["tokenMintB"]):
+                    add_orca(x)
     print(f"candidatos {len(cand)} de {len(mints)} mints", flush=True)
-    keep, now = [], int(time.time())
-    for p in cand.values():
-        r = http(f"{GECKO}/{p['id']}/ohlcv/day?aggregate=1&limit={DAYS}&currency=usd", key="gecko", per_s=0.45)
+    save(OUT / "candidates.json", list(cand.values()))
+
+
+def step_filter(_):
+    """Deja los pools que alguna vez pudieron ser elegibles por volumen. Reanudable: un fallo de red no excluye al pool."""
+    daily, keep, now = load(OUT / "daily.json", {}), [], int(time.time())
+    cand = load(OUT / "candidates.json")
+    for n, p in enumerate(cand):
+        if p["id"] in daily:
+            continue
+        r = http(f"{GECKO}/{p['id']}/ohlcv/day?aggregate=1&limit={DAYS}&currency=usd", key="gecko", per_s=GECKO_RATE, tries=8)
+        if r is None:
+            continue
+        daily[p["id"]] = r
+        if n % 10 == 0:
+            save(OUT / "daily.json", daily)
+            print(f"filtro {n}/{len(cand)}", flush=True)
+    save(OUT / "daily.json", daily)
+    lost = [p["id"] for p in cand if p["id"] not in daily]
+    if lost:
+        print("sin volumen, repetir el paso:", len(lost))
+        return
+    for p in cand:
+        r = daily[p["id"]]
         v = {z[0]: z[5] for z in ((r or {}).get("data") or {}).get("attributes", {}).get("ohlcv_list", []) if z[0] > now - DAYS * DAY}
         d0 = now // DAY * DAY
         s = [v.get(d0 - i * DAY, 0) for i in range(DAYS)]
@@ -232,7 +272,7 @@ def step_vol(only):
             continue
         rows, before = {}, asof
         while before > asof - DAYS * DAY:
-            r = http(f"{GECKO}/{p['id']}/ohlcv/hour?aggregate=1&limit=1000&before_timestamp={before}&currency=usd", key="gecko", per_s=0.45)
+            r = http(f"{GECKO}/{p['id']}/ohlcv/hour?aggregate=1&limit=1000&before_timestamp={before}&currency=usd", key="gecko", per_s=GECKO_RATE)
             l = ((r or {}).get("data") or {}).get("attributes", {}).get("ohlcv_list", [])
             if not l:
                 break
@@ -290,43 +330,43 @@ def block_at(target, slot, t):
 
 def step_anchors(_):
     f = OUT / "anchors.json"
-    a, asof = load(f, {}), load(OUT / "pools.json")["asof"]
-    slot = rpc("getSlot", [])
-    t = int(time.time())
-    for i in range(0, DAYS + 1):
-        day = asof // DAY * DAY - i * DAY
+    a, asof = load(f, {}), load(OUT / "pools.json", {"asof": int(time.time())})["asof"]
+    slot0, t0, lock = rpc("getSlot", []), int(time.time()), threading.Lock()
+    days = [asof // DAY * DAY - i * DAY for i in range(DAYS + 1)]
+    todo = [d for d in days if str(d) not in a and d + ANCHOR_HOUR * HOUR <= asof]
+
+    def run(day):
         target = day + ANCHOR_HOUR * HOUR
-        if target > asof or str(day) in a:
-            if str(day) in a:
-                slot, t = a[str(day)]["slot"], a[str(day)]["t"]
-            continue
-        s, bt = block_at(target, slot, t)
-        for k in range(8):
-            b = rpc("getBlock", [s + k, {"transactionDetails": "signatures", "rewards": False, "maxSupportedTransactionVersion": 0}], tries=2) if s else None
+        with lock:
+            near = min([(slot0, t0)] + [(v["slot"], v["t"]) for v in a.values()], key=lambda z: abs(z[1] - target))
+        s, bt = block_at(target, *near)
+        for k in range(8 if s else 0):
+            b = rpc("getBlock", [s + k, {"transactionDetails": "signatures", "rewards": False, "maxSupportedTransactionVersion": 1}], tries=2)
             if b and b.get("signatures"):
-                break
-        else:
-            print("ancla sin bloque", day, flush=True)
-            continue
-        slot, t = s, bt
-        a[str(day)] = {"slot": s, "t": bt, "sig": b["signatures"][0]}
-        save(f, a)
-    print(f"anclas {len(a)}", flush=True)
+                with lock:
+                    a[str(day)] = {"slot": s + k, "t": bt, "sig": b["signatures"][0]}
+                    save(f, a)
+                return
+        print("ancla sin bloque", day, flush=True)
+
+    with ThreadPoolExecutor(10) as ex:
+        list(ex.map(run, todo))
+    print(f"anclas {len(a)} de {len(days)}", flush=True)
 
 
-def liq_day(p, sig, n=3):
+def liq_day(p, sig, t_anchor, n=3):
     """Hasta `n` lecturas de liquidez antes del ancla, separadas en el tiempo."""
     s = rpc("getSignaturesForAddress", [p["id"], {"before": sig, "limit": 200}])
     if s is None:
         return None
-    ok = [z for z in s if not z["err"]]
+    ok = [z for z in s if not z["err"] and z["blockTime"] > t_anchor - 30 * HOUR]     # nada de días anteriores
     if not ok:
         return []
     order = [int(i * (len(ok) - 1) / 8) for i in (0, 4, 8, 2, 6, 1, 3, 5, 7)]
-    got = []
+    got, lost = [], False
     for i in dict.fromkeys(order):
-        tx = rpc("getTransaction", [ok[i]["signature"], {"encoding": "json", "maxSupportedTransactionVersion": 0}], tries=3)
-        ev = None
+        tx = rpc("getTransaction", [ok[i]["signature"], {"encoding": "json", "maxSupportedTransactionVersion": 1}], tries=3)
+        ev, lost = None, lost or not tx
         for l in ((tx or {}).get("meta") or {}).get("logMessages") or []:
             if l.startswith("Program data: "):
                 ev = parse_event(base64.b64decode(l[14:]), p) or ev
@@ -334,28 +374,32 @@ def liq_day(p, sig, n=3):
             got.append([ok[i]["blockTime"], ev["D"], ev["px"], ev["fee"]])
         if len(got) >= n:
             break
-    return got
+    return got if got or not lost else None         # None = fallo de red: se reintenta en otra corrida
 
 
-def step_liq(only, workers=10):
+def step_liq(only, workers=24, scan=False):
+    """`scan`: 1 lectura cada `SCAN` días de todos los pools. Completa: diaria, solo donde la densidad se acercó al mínimo elegible."""
     anchors = load(OUT / "anchors.json")
-    todo = []
-    lock = threading.Lock()
-    state = {}
+    todo, state, lock = [], {}, threading.Lock()
     for p in pools(only):
-        f = OUT / "liq" / f"{p['id']}.json"
-        state[p["id"]] = load(f, {})
+        q = state[p["id"]] = load(OUT / "liq" / f"{p['id']}.json", {})
+        if scan:
+            todo += [(p, d, 1) for i, d in enumerate(sorted(anchors, reverse=True)) if i % SCAN == 0 and d not in q]
+            continue
+        top = max((e[1] for v in q.values() for e in v), default=0)
+        if top < READ_D:
+            continue
         dv = collections.defaultdict(float)
         for t, _, v in load(OUT / "vol" / f"{p['id']}.json", []):
             dv[t // DAY * DAY] += v
-        todo += [(p, d) for d in anchors if d not in state[p["id"]] and dv[int(d)] >= 5000]
+        todo += [(p, d, 3 if top >= FULL_D else 1) for d in anchors if d not in q and dv[int(d)] >= 5000]
     todo.sort(key=lambda z: z[1])
-    print(f"lecturas pendientes {len(todo)}", flush=True)
+    print(f"lecturas pendientes {len(todo)} en {len({z[0]['id'] for z in todo})} pools", flush=True)
     done, t0 = [0], time.time()
 
     def run(z):
-        p, d = z
-        r = liq_day(p, anchors[d]["sig"])
+        p, d, n = z
+        r = liq_day(p, anchors[d]["sig"], anchors[d]["t"], n)
         with lock:
             if r is not None:
                 state[p["id"]][d] = r
@@ -367,8 +411,6 @@ def step_liq(only, workers=10):
 
     with ThreadPoolExecutor(workers) as ex:
         list(ex.map(run, todo))
-    for k, v in state.items():
-        save(OUT / "liq" / f"{k}.json", v)
 
 
 def step_check(only):
@@ -389,7 +431,7 @@ def step_check(only):
               round(med(D)), round(med(D[-9:]) / med(D), 2), round(med(fr), 2) if fr else "-", round(med(pr), 4) if pr else "-")
 
 
-STEPS = {"pools": step_pools, "vol": step_vol, "perp": step_perp, "anchors": step_anchors, "liq": step_liq, "check": step_check}
+STEPS = {"pools": step_pools, "filter": step_filter, "vol": step_vol, "perp": step_perp, "anchors": step_anchors, "scan": lambda only: step_liq(only, scan=True), "liq": step_liq, "check": step_check}
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
@@ -397,6 +439,6 @@ if __name__ == "__main__":
     ap.add_argument("--only")
     a = ap.parse_args()
     for name, fn in STEPS.items():
-        if a.step in (None, name) and not (a.step is None and name == "pools" and (OUT / "pools.json").exists()):
+        if a.step in (None, name) and not (a.step is None and name in ("pools", "filter") and (OUT / "pools.json").exists()):
             print(f"== {name}", flush=True)
             fn(a.only)

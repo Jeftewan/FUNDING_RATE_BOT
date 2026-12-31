@@ -52,3 +52,11 @@ Objetivo del usuario, aparte: ≥ 20 %. Se informa también a 25.000 y 100.000 U
 ## 7 · Antes de aceptar un resultado
 Test de anticipación (alterar datos posteriores a `t` no cambia la decisión en `t`), revisión contraria de los tres mejores pools y explicación de cualquier
 rendimiento > 60 % anual antes de reportarlo.
+
+## 8 · Adenda del 2026-12-31, 12:20 (antes de correr los estudios)
+- Pasaron el filtro de volumen 137 pools (129 de acciones/oro). El RPC admite ~1 consulta por segundo y método, así que la liquidez se lee en dos pasadas:
+  una lectura cada 6 días de todos y, después, diaria en los que alguna vez tuvieron `D ≥ 100.000 USD` (1 lectura) o `≥ 200.000` (hasta 3). El mínimo para
+  operar sigue en 300.000. Los demás quedan fuera del estudio y del entrenamiento del selector.
+- Cripto (V9): los 8 pools de más volumen.
+- Verificado: la liquidez del evento de Raydium coincide (1,000) con la deducida de monto y cambio de precio entre swaps consecutivos.
+- La separación pool–perp se mide contra la mediana de los 14 días previos (el multiplicador del token cambia con los dividendos).
