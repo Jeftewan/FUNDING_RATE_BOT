@@ -30,6 +30,7 @@ SWAP = {"METAx": .0028, "QQQx": .0017, "MSFTx": .0013, "GOOGLx": .0011, "ANT": .
         "SPCXx": .0005, "TTWO": .0005}
 SWAP_DEF = .0015
 BASE = pol.Policy()
+COST = os.environ.get("YIELD_COST", "prereg")
 
 
 def _ffill(a, limit=None):
@@ -41,6 +42,14 @@ def _ffill(a, limit=None):
             age += 1
             out[i] = last if limit is None or age <= limit else np.nan
     return out
+
+
+def _swap(p):
+    """Costo por lado: el del pre-registro o, con `YIELD_COST=real`, el cotizado en Jupiter (sin cotización = no operable)."""
+    if COST != "real" or p["kind"] != "tradfi":
+        return SWAP.get(p["sym"], SWAP_DEF)
+    c = json.loads((OUT / "swapcost.json").read_text()).get(p["mint"], [0, None])[1]
+    return 1.0 if c is None else max(c, .0001)
 
 
 def load_pool(p, t0, nd):
@@ -88,7 +97,7 @@ def load_pool(p, t0, nd):
     up = np.full(nh, np.nan)
     up[24:] = pp[24:] / pp[:-24] - 1
     return dict(p, px=px, pp=pp, fu=fu, fee_h=fee_h, D=D, Df=_ffill(D, 3), var=var, fee_d=fd.sum(1), up_d=np.nanmax(np.where(np.isnan(up), -1, up).reshape(nd, 24), 1),
-                fund_d=fu.reshape(nd, 24).sum(1), pv_d=pv.reshape(nd, 24).sum(1), swap=SWAP.get(p["sym"], SWAP_DEF), gap_d=_ffill(gap, 24).reshape(nd, 24)[:, -1], wicks=int(bad.sum()))
+                fund_d=fu.reshape(nd, 24).sum(1), pv_d=pv.reshape(nd, 24).sum(1), swap=_swap(p), gap_d=_ffill(gap, 24).reshape(nd, 24)[:, -1], wicks=int(bad.sum()))
 
 
 def signals(s, nd):
@@ -284,7 +293,9 @@ def main():
         jobs = [(k, P, c, WARM + o, rv) for n, (k, P, c, rv) in cases.items() for o in range(7) if n in ("base", "rival +50 %", "25.000 USD", "100.000 USD")]
         with ProcessPoolExecutor(6) as ex:
             H = {f"{i}|{d}": f for r in ex.map(_held, jobs) for i, d, f in r}
-        (OUT / "held.json").write_text(json.dumps(H))
+        f = OUT / "held.json"                                    # se acumula: cada costo y tamaño entra en pools distintos
+        H = (json.loads(f.read_text()) if f.exists() else {}) | H
+        f.write_text(json.dumps(H))
         print("pool-día en posición", len(H))
         return
     jobs = [(n, (k, P, c, WARM + o, rv)) for n, (k, P, c, rv) in cases.items() for o in range(7)]
@@ -296,7 +307,7 @@ def main():
     m = np.array([[g[0] for g in q] for q in sig])
     out["_datos"] = dict(pools=len(S), elegibles_dia=float(elig[:, WARM:].sum(0).mean()), margen_mediano=float(np.nanmedian(m[elig])),
                          sobre_1=float((m[elig] > 1).mean()), sobre_15=float((m[elig] > 1.5).mean()), mechas=int(sum(s["wicks"] for s in S)))
-    (OUT / "study.json").write_text(json.dumps(out, indent=1, default=float), encoding="utf-8")
+    (OUT / f"study_{COST}.json").write_text(json.dumps(out, indent=1, default=float), encoding="utf-8")
     print("datos", out["_datos"])
     print(f"{'caso':22s} anual   IC90          peor sem  caída   sem<0  uso   abre  horas  mayor activo")
     for n, r in out.items():

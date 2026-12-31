@@ -72,3 +72,6 @@ rendimiento > 60 % anual antes de reportarlo.
 - Corrección, fijada antes de verla: en **todos** los pool-día en posición (base, rival, 25.000 y 100.000 USD), 4 lecturas en los cuantiles 12,5/37,5/62,5/87,5 de
   la comisión horaria; la parte propia es el promedio de `propio/(D+propio)`. Las señales no cambian (siguen con la lectura diaria previa). **La puerta se juzga con esta
   versión**, sea mejor o peor. Reglas, costos y umbrales no cambian.
+- **Cuarta adenda (19:20, después de la primera corrida y antes de la versión corregida).** El costo de 0,15 % por lado de los activos «sin medir» era optimista: cotizados en Jupiter
+  a 750 USD (`scripts/yield_costs.py`), SQQQ cuesta 0,53 %, AMC 0,42 %, IBM 0,33 %, HIMS 1,2 % y RDDT 1,2 % (DELL 1,65 %); NVDAx, SPYx, TTWO y AAPLx, 0,01–0,05 %. Es una
+  cotización de una noche festiva con la bolsa cerrada. **Para pasar, la base debe cumplir la puerta con los costos del pre-registro y también con los medidos.**
