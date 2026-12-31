@@ -60,3 +60,9 @@ rendimiento > 60 % anual antes de reportarlo.
 - Cripto (V9): los 8 pools de más volumen.
 - Verificado: la liquidez del evento de Raydium coincide (1,000) con la deducida de monto y cambio de precio entre swaps consecutivos.
 - La separación pool–perp se mide contra la mediana de los 14 días previos (el multiplicador del token cambia con los dividendos).
+- **Segunda adenda (14:00, antes de correr los estudios).** El barrido dejó 127 de 137 pools sobre 100.000 USD: el corte casi no descarta. Con hasta 3
+  lecturas por día serían ~10 h, y en pools activos las tres caen con minutos de diferencia. Se lee **una vez al día** en esos 127 (se omiten los días con
+  < 5.000 USD de volumen). El umbral de 200.000 deja de usarse; reglas, costos y puertas no cambian.
+- Control de la hora (12 pools de más volumen, 3 días, 6 horas; 36 pares): densidad de las 21:00 UTC frente a la de la sesión (15, 18 y 20 h): mediana 1,003; media
+  geométrica 0,92, IC 90 % [0,69; 1,14]. No se detecta sesgo, pero una lectura suelta tiene mucho ruido (desviación 0,84 en log), sobre todo en pools
+  delgados. La señal promedia 14 días y lo cobrado usa lecturas de otros días.

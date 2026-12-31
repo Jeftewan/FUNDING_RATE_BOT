@@ -35,7 +35,7 @@ ANCHOR_HOUR = 21                 # UTC: cierre de la sesión de EE. UU., cuando 
 STABLE = {"USDC", "USDT", "USDG", "USD1", "PYUSD"}
 CRYPTO = {"SOL": "SOLUSDT", "WSOL": "SOLUSDT", "CBBTC": "BTCUSDT", "WBTC": "BTCUSDT", "WETH": "ETHUSDT",
           "ETH": "ETHUSDT", "ZEC": "ZECUSDT", "HYPE": "HYPEUSDT"}
-SCAN, READ_D, FULL_D = 6, 100_000, 200_000   # días entre lecturas del barrido; USD de densidad para leer a diario (1 o 3 veces)
+SCAN, READ_D = 6, 100_000   # días entre lecturas del barrido; USD de densidad para leer a diario
 MIN_VOL_14D = 50_000             # USD/día en la mejor ventana de 14 días: por debajo no pudo ser elegible
 B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 SWAP_RAY = hashlib.sha256(b"event:SwapEvent").digest()[:8]
@@ -392,7 +392,7 @@ def step_liq(only, workers=24, scan=False):
         dv = collections.defaultdict(float)
         for t, _, v in load(OUT / "vol" / f"{p['id']}.json", []):
             dv[t // DAY * DAY] += v
-        todo += [(p, d, 3 if top >= FULL_D else 1) for d in anchors if d not in q and dv[int(d)] >= 5000]
+        todo += [(p, d, 1) for d in anchors if d not in q and dv[int(d)] >= 5000]
     todo.sort(key=lambda z: z[1])
     print(f"lecturas pendientes {len(todo)} en {len({z[0]['id'] for z in todo})} pools", flush=True)
     done, t0 = [0], time.time()
