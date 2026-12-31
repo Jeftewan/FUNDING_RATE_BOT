@@ -44,3 +44,6 @@ cache/logs/
 cache/extremes/
 cache/*.log
 cache/exit_target_*.json
+
+# Estudio Yield (LP en Solana)
+cache/yield/

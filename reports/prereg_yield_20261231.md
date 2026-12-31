@@ -1,0 +1,54 @@
+# Pre-registro — LP cubierto en Solana y selector de pools (2026-12-31)
+
+Se commitea antes de correr `scripts/yield_study.py` y `scripts/yield_ml.py`. Rama `feat/hub-yield`.
+
+## 0 · Qué se vio ya de los datos (exploración, no cuenta como prueba)
+- Margen (comisiones del LP ÷ LVR) con la liquidez **de hoy**: 16 de 37 pools de acciones/oro > 1 a 30 días; cripto grande 0,24–0,70.
+- Simulación de 7 activos y 130 días con margen constante y encogido: cubierto +30 %/año (caída −1,3 %), solo vigilante +36 % (−7,2 %).
+- Selector en 64 pools de Meteora (densidad = 4 × TVL de hoy): ridge MAE 0,552 contra 0,639 de la regla; ventaja en dinero sin demostrar.
+- Se vieron precios y volúmenes de este mismo periodo. **La liquidez histórica real no se ha visto**: es lo que decide.
+
+## 1 · Datos
+- **Universo:** todos los pools CLMM de Raydium y Whirlpools de Orca, contra USDC/USDT, cuyo token tiene perp TradFi en Binance. Se listan por mint
+  (incluye pools hoy vacíos). Meteora queda fuera: sus eventos no traen liquidez y aproximarla con el TVL de hoy ya produjo un error grave.
+- **Periodo:** últimos 150 días completos; los primeros 14 son calentamiento.
+- **Liquidez activa** `D` (USD por unidad de log-precio): eventos de swap por RPC, hasta 3 por día tomados al cierre de la sesión de EE. UU. (21:00 UTC);
+  mediana diaria. En `t` solo se usan días ya cerrados. Hueco > 3 días → pool no elegible.
+- **Comisiones:** volumen horario de GeckoTerminal × tasa × parte del LP, contrastado con la comisión del evento.
+- **Precios:** LP con el precio del pool, short con el del perp (así entra el riesgo de separación); funding real.
+
+## 2 · Regla base
+- Elegible en `t`: 14 días de historia, `D ≥ 300.000 USD`, separación pool–perp ≤ 1 %.
+- `m14` = comisiones de 14 días / (Σ D·σ²/2) en los mismos días. Margen esperado `1 + 0,6·(m14 − 1)`, diluido por `D/(D + D_nuestro)`.
+- Entra si el margen esperado > 1,3 y el neto anual estimado sobre el capital > piso + 5 puntos. Ordena por neto estimado.
+- Rango `±σ14·√7` (mínimo 1,5 %, máximo 35 %). Capital de 5.000 USD, 3 cupos de hasta 34 %, un cupo por activo.
+- Short = token del LP; se corrige si se desvía > 10 % del valor del LP. Apalancamiento `min(5, 1/(rango + peor subida 24 h previa + 2,5 %))`.
+- Sale al cierre horario que toca un borde, o si el margen esperado cae bajo 1,1. Por abajo espera 24 h.
+- Ocioso: 4,5 % anual (mercado de USDC de Kamino; las bóvedas de 7–8 % son crédito privado y no se usan).
+
+## 3 · Costos
+Swap por lado: medido hoy en Jupiter × 1,5 (METAx 0,28 %, QQQx 0,17 %, MSFTx 0,13 %, GOOGLx 0,11 %; resto 0,05 %; sin medir 0,15 %). Perp 0,07 % por lado
+(taker + medio spread). Gas 0,02 USD por transacción.
+
+## 4 · Variantes, una a la vez
+V1 medio short · V2 solo vigilante · V3 short fijo 50 % · V4 ancho 0,75 · V5 ancho 1,5 · V6 forma Curve · V7 forma Bid-Ask · V8 fuera del pool en fin de semana ·
+V9 solo cripto (SOL, BTC, ETH, ZEC, HYPE en Raydium y Orca). Son informativas: ninguna reemplaza a la base sin otro pre-registro.
+
+## 5 · Puerta de la estrategia
+Promedio de 7 arranques, neto y sobre todo el capital. Pasa si cumple **todo**:
+1. rendimiento anual ≥ piso + 5 puntos (9,5 %);
+2. límite inferior del IC 90 % (bootstrap semanal) > piso;
+3. peor semana ≥ −2 % y caída máxima ≤ 5 %;
+4. ningún activo aporta más del 50 % de la ganancia sobre el piso;
+5. con 50 % más de liquidez rival, rendimiento > piso.
+
+Objetivo del usuario, aparte: ≥ 20 %. Se informa también a 25.000 y 100.000 USD.
+
+## 6 · Puerta del selector
+- Objetivo: log-margen de los 7 días siguientes. Regla, ridge y HistGB con las mismas variables; reentreno semanal con purga de 7 días.
+- Validación hacia adelante hasta 4 semanas antes del final; las 4 últimas quedan reservadas y se miran una vez.
+- El modelo manda si, en ambas: error ≥ 5 % menor que la regla y neto de cartera no menor, sin empeorar la peor semana. Si no, sombra.
+
+## 7 · Antes de aceptar un resultado
+Test de anticipación (alterar datos posteriores a `t` no cambia la decisión en `t`), revisión contraria de los tres mejores pools y explicación de cualquier
+rendimiento > 60 % anual antes de reportarlo.
