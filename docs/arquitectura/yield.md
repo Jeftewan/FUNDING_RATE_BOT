@@ -27,7 +27,10 @@ Solo gana si las comisiones superan el costo del movimiento del precio; el cocie
 ## Operación
 - **Abrir:** comprar token, short, aportar. Si falla un paso se deshace lo anterior. **Cerrar:** retirar, vender, recomprar el short.
 - **Cobertura:** el short sigue la cantidad de token del pool y un `STOP_MARKET` en Binance queda puesto por encima del borde superior.
-- **Salidas:** borde tocado, margen bajo, funding en contra, token pausado o separado del perp, garantía baja, pedido del usuario.
+- **Rango:** ±1,5 · σ de 14 días · √7, entre 1,5 % y 35 %, fijo hasta cerrar. Estudio: `reports/yield_range_20270101.md`.
+- **Salidas de inmediato:** 1,3 veces el rango, o token a más de 1,5 % del perp durante 3 minutos. **En la revisión de cada hora:** fuera del borde,
+  margen esperado < 1,1, short cerca de su liquidación o ya cerrado en Binance. También el pedido del usuario y los límites de pérdida.
+- **No son salidas:** funding en contra y token pausado. Solo se revisan antes de entrar.
 - **Frenos:** −2 % en un día o −4 % en una semana del capital asignado cierran todo y pausan.
 - **Arranque:** `seed_depth.json` trae 18 días de liquidez (129 pools, hasta 2026-12-30), porque leerlos por el RPC público toma horas. La
   primera evaluación sale unos 5 minutos después de desplegar. Regenerar con `scripts/yield_seed.py`.

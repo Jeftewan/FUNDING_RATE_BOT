@@ -56,6 +56,8 @@ seguros SL/venta límite Kyber, rebalanceo spot→margen. Usuarios = inversores 
   del usuario**: 250 USD por posición, 3 posiciones; −2 % diario o −4 % semanal cierra todo.
 - La versión base no pasó la puerta; C1 salió de ajustes posteriores (53 % anual en el estudio, 17 % con rivales): tratar como hipótesis.
 - No pasan: predictor de pools como selector (v3), cripto grande, solo vigilante sin short.
+- Rango 1,5 · σ14 · √7 confirmado (2027-01-01, `yield_range_20270101.md`). No pasan: soportes y resistencias, 1,0–1,25 (más renta, peor tramo malo),
+  1,75–3,0, ancho por costo y margen, σ de 5 días, esperar en el borde.
 
 ## Stack
 | Capa | Tecnología |

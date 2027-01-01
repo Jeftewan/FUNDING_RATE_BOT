@@ -51,3 +51,22 @@ def test_rebote():
     def b(z, at):
         return yl.bounce(None, np.array(z), at)
     assert b([.5, 2.0, 1.4], 2.0) is True and b([-.5, -2.0, -2.6], -2.0) is False and b([.5, 1.0], 2.0) is None
+
+
+def test_ancho_por_costo_coincide_con_la_formula_y_no_mira_el_futuro():
+    from dataclasses import replace
+    from scripts import yield_range_study as rs
+    from yieldfarm import policy as pol
+    P = replace(pol.RULES["C1"], max_lev=1e9, mmr=-10)            # sin garantía ni dilución queda 8·costo/(margen − 1)
+    m, sg, swap, size = 1.5, .012, .0018, 1e5
+    cost = swap + P.perp_cost + P.gas * P.tx_cycle / size
+    w = rs.best_width(m, 1e15, sg, 0, swap, size, 0, P, n=4001)
+    assert w == pytest.approx(8 * cost / (m - 1), rel=.01)
+    nd = 30
+    g = np.tile([2., .012, .03, 0., 1e6, 0., 2., 2., 2.], (nd, 1))
+    var = np.full(nd, .012 ** 2)
+    v2 = var.copy()
+    v2[20:] = 9
+    for c in ("k2", "A2", "A3", "A3x1.15"):
+        a, b = (rs.widths([dict(var=z, swap=.001)], [g], nd, c)[0] for z in (var, v2))
+        assert np.array_equal(a[14:21], b[14:21]) and not np.isnan(a[14:]).any()

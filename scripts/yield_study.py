@@ -52,8 +52,8 @@ def load_pool(p, t0, nd):
     return build(p, vol, liq, perp, t0, nd, _swap(p))
 
 
-def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None, held=None, score_exit=False):
-    """Una trayectoria horaria. → (equity por hora desde `start_day`, ganancia sobre el piso por activo, estadísticas)."""
+def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None, held=None, score_exit=False, W=None, Wpos=None, wait=0):
+    """Una trayectoria horaria. `W[i][d]`: medio rango en vez del de la regla; `Wpos`: solo el de la posición, sin tocar la elección; `wait`: horas que espera fuera del borde. → (equity por hora desde `start_day`, ganancia sobre el piso por activo, estadísticas)."""
     n0, nh = start_day * 24, nd * 24
     cash, pos, cool = capital, {}, {}
     eq, by, st = np.zeros(nh - n0), collections.defaultdict(float), collections.Counter()
@@ -93,6 +93,12 @@ def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None, held=None, sco
             if score_exit and not math.isnan(score[i][d]):
                 m = score[i][d]                                  # ya viene diluido por quien llama
             why = pol.exit_reason(x, q["w"], m, P) or ("fast" if sig[i][d, 7] / rival < P.fast_exit else None) or ("rotate" if i in turn else None) or ("weekend" if off else None) or ("end" if h == nh - 1 else None)
+            if wait:
+                q["out"] = q.get("out", h) if why in ("lower", "upper") else None
+                if q["out"] is None:
+                    del q["out"]
+                elif h - q["out"] < wait:
+                    why = "margin" if m < P.exit_margin else "end" if h == nh - 1 else None
             tgt = pol.hedge_target(q["r"].token(x), q["r"].token(0), P) * q["size"]
             if why:
                 tok = q["r"].token(x) * q["size"] * math.exp(x)
@@ -113,10 +119,13 @@ def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None, held=None, sco
         equity = cash + sum(q["cap"] + _mtm(q) for q in pos.values())
         if len(pos) < P.slots and not off and h < nh - 24 and not (mkt and mkt[d] / rival < P.market_floor):
             busy = {S[i]["perp"] for i in pos}
-            best = entries(S, sig, d, h, P, equity, busy, cool, rival, score)
+            best = entries(S, sig, d, h, P, equity, busy, cool, rival, score, W)
             for _, i, e, size in best:
                 if len(pos) >= P.slots or S[i]["perp"] in busy:
                     continue
+                if Wpos is not None:
+                    w = Wpos[i][d]
+                    e = dict(e, width=w, lev=pol.leverage(w, sig[i][d][2], P))
                 cap = size * pol.capital_ratio(e["lev"], P)
                 if cap > cash:
                     continue

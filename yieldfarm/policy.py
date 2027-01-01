@@ -71,9 +71,9 @@ def needs_rehedge(target: float, short: float, price: float, value: float, p: Po
     return p.hedge in ("delta", "half") and abs(target - short) * price > p.hedge_band * value
 
 
-def net_apr(m_exp: float, density: float, sigma_d: float, funding_apr: float, swap_cost: float, size: float, up24: float, p: Policy) -> dict:
-    """Neto anual esperado sobre el capital, con dilución y costos. `funding_apr` > 0 lo cobra el short."""
-    w = width(sigma_d, p)
+def net_apr(m_exp: float, density: float, sigma_d: float, funding_apr: float, swap_cost: float, size: float, up24: float, p: Policy, w: float = None) -> dict:
+    """Neto anual esperado sobre el capital, con dilución y costos. `funding_apr` > 0 lo cobra el short. `w`: medio rango, si no es el de la regla."""
+    w = width(sigma_d, p) if w is None else w
     own = 1 / (2 * w)                                # densidad por USD de LP
     m = m_exp * density / (density + size * own)
     lvr = own * sigma_d ** 2 / 2 * 365

@@ -2,6 +2,14 @@
 
 Orden: más reciente primero. Cada sección conserva el texto original.
 
+## Yield: ancho y colocación del rango (2027-01-01, rama `feat/hub-yield`)
+
+Pre-registro `reports/prereg_yield_range_20270101.md` → `reports/yield_range_20270101.md`. **Nada pasa; C1 sigue con 1,5 · σ14 · √7.**
+- Soportes y resistencias (máximos y mínimos locales, zonas de volumen, extremos de 20 sesiones): duración dentro del rango −0,9 a +2,2 % contra
+  bordes barajados, hacía falta +10 %. 41 activos.
+- 1,0: +7,4 puntos pareados y 67,2 % en cartera, pero tramo malo 1,2 % contra 4,5 % y su vecino 1,25 pierde (46,7 contra 53,3). Único candidato a papel.
+- De 1,75 a 3,0 rinde menos sin proteger más. Ancho por costo y margen = 1,0 en el 98,7 % de los casos. σ de 5 días y esperar en el borde no ayudan.
+
 ## Yield: dinero real antes de terminar el papel (2026-12-31)
 
 El pre-registro v2 pedía 4 semanas de papel con C1 y R6 antes de arriesgar dinero. **El usuario decidió activar el ejecutor desde el
