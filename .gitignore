@@ -47,3 +47,4 @@ cache/exit_target_*.json
 
 # Estudio Yield (LP en Solana)
 cache/yield/
+cache/yield_prev/

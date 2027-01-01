@@ -3,7 +3,7 @@
   YIELD_COST=real YIELD_SMOOTH=1 python -u scripts/yield_rules.py                 # elección (periodo ya visto)
   ... scripts/yield_rules.py --held C1                                            # pool-día en posición, para releer
   ... scripts/yield_rules.py --halves C1                                          # mitades de activos
-  YIELD_OUT=yield_prev YIELD_DAYS=44 ... scripts/yield_rules.py --exam C1         # examen, una vez
+  YIELD_OUT=yield_prev YIELD_DAYS=41 ... scripts/yield_rules.py --exam C1         # examen, una vez
 
 Pre-registro: `reports/prereg_yield_v2_20261231.md`.
 """
