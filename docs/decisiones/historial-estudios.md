@@ -2,6 +2,15 @@
 
 Orden: más reciente primero. Cada sección conserva el texto original.
 
+## Yield v2: reglas de entrada (2026-12-31, rama `feat/hub-yield`)
+
+Pre-registro `reports/prereg_yield_v2_20261231.md` → `reports/yield_rules_20261231.md`.
+
+- **Causa del apagón:** la regla entraba en el pico de comisiones (margen 3,2 antes, ~2 después); además bajó toda la clase y subieron las fricciones.
+- **C1** (sin picos, costo ≤ 0,2 %, sin sobreprecio frente al perp, ancho 1,5): tramo malo −16,2 → 4,5 %, rival +50 % 2,9 → 16,9 %, caída −1,3 %. El pre-registro eligió R6 (solo ancho).
+- **Descartado:** rotar al mejor pool, salir por margen de 3 días, freno de mercado.
+- R6 y C1 aprueban el examen de 27 días (2–3 operaciones, débil). Habilita papel con ambas; dinero real solo tras ≥ 4 semanas.
+
 ## Yield: LP cubierto en acciones tokenizadas y selector (2026-12-31, rama `feat/hub-yield`)
 
 Pre-registro `reports/prereg_yield_20261231.md` → `reports/yield_study_20261231.md`. 137 pools de Raydium y Orca, 150 días, liquidez real por RPC.
