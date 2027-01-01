@@ -2,6 +2,16 @@
 
 Orden: más reciente primero. Cada sección conserva el texto original.
 
+## Yield: LP cubierto en acciones tokenizadas y selector (2026-12-31, rama `feat/hub-yield`)
+
+Pre-registro `reports/prereg_yield_20261231.md` → `reports/yield_study_20261231.md`. 137 pools de Raydium y Orca, 150 días, liquidez real por RPC.
+
+- **No pasa.** Base 51,6 % anual con costos supuestos y 43,3 % con los medidos, pero 1,3 % con 50 % más de liquidez rival (piso 4,5 %).
+- **Se apagó:** +103 %, +51 % y −18,5 % anualizado por tramos de 45 días; margen mediano de los pools 1,49 → 1,06.
+- **Selector** (ridge, HistGB): error 3–4 % menor que la regla en las 4 semanas reservadas y mayor en la validación hacia adelante → no pasa.
+- **Hipótesis para datos nuevos:** ancho 1,5σ y tokens con costo ≤ 0,2 % por lado. Cripto nunca entra.
+- **Lección de método:** una lectura diaria de liquidez infla el resultado (59,7 → 51,6 %); un costo supuesto de 0,15 % ocultaba costos de hasta 1,65 %.
+
 ## Zona favorable en entrada, salida y SL (2026-12-29, mismo PR)
 
 Pre-registro `reports/prereg_zona_20261229.md` → `reports/zone_study_20261229.md`. Decisión del usuario: que todas las entradas y salidas
