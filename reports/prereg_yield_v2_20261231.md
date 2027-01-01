@@ -30,3 +30,8 @@ Combinaciones: C1 = R1+R2+R3+R6 · C2 = C1+R5 · C3 = C1+R4+R7 · C4 = todas. No
 - **Comprobación:** releer con 4 lecturas los días en posición del elegido; y repetirlo en dos mitades de activos (por orden alfabético del perp, alternados).
 - **Examen (18-jul a 17-ago, una vez):** anual ≥ 9,5 %, peor semana ≥ −2 % y caída ≤ 5 %. Son 30 días de una época probablemente buena: aprobarlo no basta para dinero real.
 - **Salida posible:** aprobar elección y examen habilita **papel**; el dinero real exige ≥ 4 semanas nuevas en papel que cumplan la puerta original.
+
+## Adenda (21:25, tras la elección y antes del examen)
+- Peor tramo: C1 5,2 %, R6 4,9 %, C3 y C4 4,2 %, R1 3,6 %. Por la regla de desempate (a menos de 2 puntos, el de menos reglas) el elegido es **R6**. C1 tiene mejor riesgo (0 semanas
+  negativas de 18, caída −1,3 %, rival +50 % 17,7 %) y se examina también, **declarado como segundo**: que pase C1 y no R6 no cuenta como aprobado.
+- R4 (salida rápida) y R5 (rotar) empeoran: 27,7 % y 33,3 % frente a 45,8 % de la base. Se descartan.
