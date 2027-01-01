@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Basyo: funding y pools con el precio cubierto</title>
+<meta name="description" content="Basyo cobra funding y comisiones de pools con el precio cubierto. Tú pones los límites y conservas tus cuentas.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Basyo: funding y pools con el precio cubierto">
+<meta property="og:description" content="Cobra funding y comisiones de pools con el precio cubierto. Tú pones los límites y conservas tus cuentas.">
+<meta property="og:image" content="/static/landing/og-image.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/svg+xml" href="/static/landing/favicon.svg">
+<link rel="apple-touch-icon" href="/static/landing/apple-touch-icon.png">
+<link rel="manifest" href="/static/landing/site.webmanifest">
+<meta name="theme-color" content="#0f151c">
+<script>document.documentElement.dataset.theme = localStorage.getItem('basyo_theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')</script>
+<link rel="stylesheet" href="/static/tokens.css">
+<link rel="stylesheet" href="/static/landing.css">
+</head>
+<body>
+<a class="skip" href="#contenido">Saltar al contenido</a>
+<header class="nav"><div class="wrap">
+  <a class="brand" href="/"><img src="/static/landing/basyo_logo.svg" alt="">Basyo</a>
+  <nav class="links" aria-label="Secciones"><a href="#modulos">Módulos</a><a href="#control">Control</a><a href="#riesgos">Riesgos</a></nav>
+  <button class="btn" data-open="login">Entrar</button>
+</div></header>
+
+<main id="contenido">
+<section class="wrap hero">
+  <div class="say">
+    <h1>Cobra por tu capital con el precio cubierto</h1>
+    <p class="lead">Basyo gana comisiones y funding mientras un short compensa el movimiento del precio. Elige la oportunidad, la abre y la vigila dentro de tus límites.</p>
+    <button class="btn main" data-open="register">Crear cuenta</button>
+  </div>
+  <div class="demo">
+    <div class="price"><span>Mueve el precio del activo</span><output id="p" for="r">100,00</output></div>
+    <div class="track"><div class="band"></div><input id="r" type="range" min="-7" max="7" step="0.1" value="3" aria-label="Cambio del precio, en porcentaje"><span class="lab" style="left:21.43%">−4 %</span><span class="lab" style="left:50%">entrada</span><span class="lab" style="left:78.57%">+4 %</span></div>
+    <dl class="sums">
+      <div><dt>Pool</dt><div class="bar" aria-hidden="true"><i id="b1"></i></div><dd><output id="v1" for="r"></output></dd></div>
+      <div><dt>Short</dt><div class="bar" aria-hidden="true"><i id="b2"></i></div><dd><output id="v2" for="r"></output></dd></div>
+      <div class="sum"><dt>Juntos</dt><div class="bar" aria-hidden="true"><i id="b3"></i></div><dd><output id="v3" for="r"></output></dd></div>
+    </dl>
+    <p id="say" aria-live="polite"></p>
+  </div>
+</section>
+
+<section class="band-s" id="modulos"><div class="wrap">
+  <h2>Dos módulos, una sola cuenta</h2>
+  <div class="cols two">
+    <div class="mod" style="--c:var(--s-funding)"><h3>Funding</h3><p>Compra el activo y abre un short del mismo tamaño en Binance. Mientras la tasa sea positiva, quienes están en largo te pagan varias veces al día.</p><p>Tú confirmas cada entrada. Los seguros actúan solos.</p></div>
+    <div class="mod" style="--c:var(--s-yield)"><h3>Yield</h3><p>Aporta liquidez en Solana, sobre todo en acciones tokenizadas, y la cubre con un short. El dinero que no se usa se presta en Kamino.</p><p>Opera solo, dentro del tope que fijes.</p></div>
+  </div>
+</div></section>
+
+<section class="band-s" id="control"><div class="wrap split">
+  <h2>Tú decides cuánto se arriesga</h2>
+  <dl class="rows">
+    <div><dt>Tus cuentas siguen siendo tuyas</dt><dd>Conectas tus llaves de Binance sin permiso de retiro y una wallet dedicada. Las llaves se guardan cifradas.</dd></div>
+    <div><dt>Topes y frenos</dt><dd>Fijas el máximo por posición. Yield se detiene y cierra todo si pierde 2 % en un día o 4 % en una semana del capital asignado.</dd></div>
+    <div><dt>Cuentas completas</dt><dd>Cada resultado separa comisiones, precio, short, funding y costos, con el comprobante de cada movimiento.</dd></div>
+    <div><dt>Primero en papel</dt><dd>Yield corre una cartera simulada con precios reales. La ves antes de poner dinero.</dd></div>
+  </dl>
+</div></section>
+
+<section class="band-s" id="riesgos"><div class="wrap split">
+  <h2>Qué puede salir mal</h2>
+  <dl class="rows">
+    <div><dt>Saltos de precio</dt><dd>Si el precio salta de golpe, la cobertura se corrige tarde y queda una pérdida.</dd></div>
+    <div><dt>Emisores y contratos</dt><dd>Un token puede pausarse o separarse de su precio. Un protocolo puede fallar. El short no cubre eso.</dd></div>
+    <div><dt>Ingresos variables</dt><dd>Las comisiones y el funding cambian cada día y pueden no alcanzar a cubrir los costos. No hay rendimiento garantizado.</dd></div>
+  </dl>
+</div></section>
+
+<section class="band-s"><div class="wrap end"><h2>Mira el panel antes de conectar nada</h2><button class="btn main" data-open="register">Crear cuenta</button></div></section>
+</main>
+
+<footer><div class="wrap"><span>Basyo es una herramienta de software. No ofrece asesoría financiera. Puedes perder dinero.</span><a href="/terms">Términos</a><a href="/privacy">Privacidad</a></div></footer>
+
+<dialog id="dlg" aria-labelledby="dt"><form novalidate>
+  <div class="top"><h2 id="dt"></h2><button type="button" class="x" aria-label="Cerrar"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <label class="f">Correo<input name="email" type="email" autocomplete="email" required></label>
+  <label class="f">Contraseña<input name="password" type="password" minlength="6" required></label>
+  <label class="c" id="terms"><input name="terms" type="checkbox"><span>Acepto los <a href="/terms" target="_blank">términos</a> y la <a href="/privacy" target="_blank">política de privacidad</a></span></label>
+  <p class="err" role="alert"></p>
+  <button class="btn main" id="go"></button>
+  <p class="swap"><span></span> <button type="button" id="other"></button></p>
+</form></dialog>
+<script src="/static/landing.js"></script>
+</body>
+</html>

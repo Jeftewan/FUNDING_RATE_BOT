@@ -1,49 +1,48 @@
 <!DOCTYPE html>
 <html lang="es"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>BASYO — Funding Rate Scanner</title>
+<title>Basyo</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script>document.documentElement.dataset.theme = localStorage.getItem('basyo_theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')</script>
+<link rel="stylesheet" href="/static/tokens.css">
 <link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/hub.css">
 <link rel="icon" type="image/svg+xml" href="/static/landing/favicon.svg">
 <link rel="icon" type="image/x-icon" href="/favicon.ico">
 <link rel="apple-touch-icon" sizes="180x180" href="/static/landing/apple-touch-icon.png">
 <link rel="manifest" href="/static/landing/site.webmanifest">
-<meta name="theme-color" content="#00D26A">
+<meta name="theme-color" content="#0f151c">
 </head><body>
-<div class="c">
-  <div class="hdr">
-    <div class="hdr-top">
-      <h1>
-        <img class="logo-icon" src="/static/landing/basyo_logo.svg" alt="">
-        <span class="logo-text">BASYO</span>
-        <span class="v">v10</span>
-      </h1>
-      <div class="user-info">
-        <span class="js-user-email"></span>
-        <button class="btn" onclick="doLogout()">Salir</button>
-      </div>
-    </div>
-
-    <div class="tabs">
-      <button class="tab active" onclick="switchTab('opportunities')" id="tab-opportunities">Oportunidades</button>
-      <button class="tab" onclick="switchTab('positions')" id="tab-positions">Posiciones</button>
-      <button class="tab" onclick="switchTab('reports')" id="tab-reports">Informes</button>
-      <button class="tab" onclick="switchTab('config')" id="tab-config">Config</button>
-      <button class="tab" onclick="switchTab('account')" id="tab-account">Cuenta</button>
-      <button class="tab" onclick="switchTab('help')" id="tab-help">Ayuda</button>
-    </div>
-
+<a class="sr" href="#contenido">Saltar al contenido</a>
+<header class="topbar"><a class="brand" href="#inicio"><img src="/static/landing/basyo_logo.svg" alt="">Basyo</a><button class="icon-btn" data-theme-btn></button></header>
+<div class="shell">
+<aside class="side"><a class="brand" href="#inicio"><img src="/static/landing/basyo_logo.svg" alt="">Basyo</a>
+  <nav class="side-nav" aria-label="Módulos"><button data-mod="inicio"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg><span>Inicio</span></button><button data-mod="funding"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h13l-3-3M20 17H7l3 3"/></svg><span>Funding</span></button><button data-mod="yield"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16M20 4v16M8 9v6M12 6v12M16 10v4"/></svg><span>Yield</span></button><button data-mod="cuenta"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg><span>Cuenta</span></button></nav>
+  <div class="side-foot"><span class="who js-user-email"></span><div class="row"><button class="btn small" onclick="doLogout()">Salir</button><button class="icon-btn" data-theme-btn></button></div></div></aside>
+<main class="main" id="contenido">
+<section id="m-inicio"><div id="home"></div></section>
+<section id="m-yield" hidden>
+  <div class="mod-head"><h1>Yield</h1><div class="acts" id="yield-acts"></div></div>
+  <div class="subtabs" id="yield-tabs" role="tablist" aria-label="Secciones de Yield"><button role="tab" data-t="resumen" onclick="H.go(&#39;yield&#39;,&#39;resumen&#39;)">Resumen</button><button role="tab" data-t="pools" onclick="H.go(&#39;yield&#39;,&#39;pools&#39;)">Pools</button><button role="tab" data-t="posiciones" onclick="H.go(&#39;yield&#39;,&#39;posiciones&#39;)">Posiciones</button><button role="tab" data-t="actividad" onclick="H.go(&#39;yield&#39;,&#39;actividad&#39;)">Actividad</button><button role="tab" data-t="ajustes" onclick="H.go(&#39;yield&#39;,&#39;ajustes&#39;)">Ajustes</button></div>
+  <div id="yield-body"></div>
+</section>
+<section id="m-funding" hidden><div class="c">
+  <div class="mod-head"><h1>Funding</h1></div>
+  <div class="tabs">
+      <button class="tab active" onclick="H.go('funding','opportunities')" id="tab-opportunities">Oportunidades</button>
+      <button class="tab" onclick="H.go('funding','positions')" id="tab-positions">Posiciones</button>
+      <button class="tab" onclick="H.go('funding','reports')" id="tab-reports">Informes</button>
+  </div>
     <div class="status-bar" id="status-bar">
-      <span id="st-status">Cargando...</span>
+      <span id="st-status"></span>
       <span id="st-scan">Scan #0</span>
       <span id="st-time">&mdash;</span>
       <span id="st-exchanges" class="exchange-status"></span>
     </div>
-  </div>
+  
 
   <!-- ═══ OPPORTUNITIES TAB ═══ -->
   <div id="page-opportunities" class="page active">
@@ -110,9 +109,9 @@
       <h3 style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
         Historial
         <span style="display:flex;gap:6px;flex-wrap:wrap">
-          <button class="btn btn-secondary" onclick="exportCSV()" style="font-size:10px;padding:4px 10px">CSV</button>
-          <button class="btn" onclick="clearHistory(false)" style="font-size:10px;padding:4px 10px">Borrar</button>
-          <button class="btn btn-danger" onclick="clearHistory(true)" style="font-size:10px;padding:4px 10px">Reset</button>
+          <button class="btn btn-secondary" onclick="exportCSV()" style="font-size:12px;padding:4px 10px">CSV</button>
+          <button class="btn" onclick="clearHistory(false)" style="font-size:12px;padding:4px 10px">Borrar</button>
+          <button class="btn btn-danger" onclick="clearHistory(true)" style="font-size:12px;padding:4px 10px">Reset</button>
         </span>
       </h3>
       <div id="history-list"></div>
@@ -134,6 +133,14 @@
     </div>
   </div>
 
+</div></section>
+<section id="m-cuenta" hidden><div class="c">
+  <div class="mod-head"><h1>Cuenta</h1><div class="acts only-m"><button class="btn small" onclick="doLogout()">Salir</button></div></div>
+  <div class="tabs">
+      <button class="tab" onclick="H.go('cuenta','config')" id="tab-config">Ajustes</button>
+      <button class="tab" onclick="H.go('cuenta','account')" id="tab-account">Llaves y wallets</button>
+      <button class="tab" onclick="H.go('cuenta','help')" id="tab-help">Ayuda</button>
+  </div>
   <!-- ═══ CONFIG TAB ═══ -->
   <div id="page-config" class="page">
     <div class="cfg-section">
@@ -154,7 +161,7 @@
         <label class="full"><input type="checkbox" id="cfg-tg-actions"> Botones de acción en Telegram (p. ej. «Cerrar» en cierre sugerido; registra el webhook de tu bot)</label>
         <label class="full"><input type="checkbox" id="cfg-reb-paused"> Pausar el rebalanceo automático spot→margen</label>
       </div>
-      <p style="font-size:10px;color:#555;margin:8px 0 4px;line-height:1.6">
+      <p style="font-size:12px;color:var(--ink-3);margin:8px 0 4px;line-height:1.6">
         1. Abre Telegram y busca <b>@BotFather</b><br>
         2. Envia <b>/newbot</b>, sigue las instrucciones y copia el <b>Bot Token</b><br>
         3. Busca tu bot y envia <b>/start</b><br>
@@ -176,25 +183,25 @@
     <div class="cfg-section">
       <h3>Perfil</h3>
       <div style="font-size:12px;color:var(--text-secondary);margin:8px 0">
-        Email: <strong class="js-user-email" style="color:#fff"></strong>
+        Email: <strong class="js-user-email" style="color:var(--ink)"></strong>
       </div>
     </div>
     <div class="cfg-section">
       <h3>API Keys</h3>
-      <p style="font-size:10px;color:#555;margin-bottom:10px">Tus keys se almacenan encriptadas.</p>
+      <p style="font-size:12px;color:var(--ink-3);margin-bottom:10px">Tus keys se almacenan encriptadas.</p>
       <div id="exchange-keys-list"></div>
     </div>
     <div class="cfg-section">
       <h3>Binance — cuenta real</h3>
-      <p style="font-size:10px;color:#555;margin-bottom:10px">Saldos, posiciones y funding reales sincronizados cada 5 min con tus API keys (sin permiso de retiro).</p>
-      <div id="binance-panel"><span style="font-size:11px;color:#555">Configura tus API keys de Binance.</span></div>
+      <p style="font-size:12px;color:var(--ink-3);margin-bottom:10px">Saldos, posiciones y funding reales sincronizados cada 5 min con tus API keys (sin permiso de retiro).</p>
+      <div id="binance-panel"><span style="font-size:12px;color:var(--ink-3)">Configura tus API keys de Binance.</span></div>
     </div>
     <div class="cfg-section">
       <h3>Wallet BSC (spot on-chain para tokens Alpha)</h3>
       <div id="wallet-panel"></div>
     </div>
     <div class="cfg-section">
-      <h3 style="color:#ef4444">Zona peligrosa</h3>
+      <h3 style="color:var(--bad)">Zona peligrosa</h3>
       <button class="btn btn-danger" onclick="deleteAccount()">Eliminar cuenta</button>
     </div>
   </div>
@@ -313,6 +320,9 @@
     </div>
   </div>
 </div>
+</section>
+</main>
+</div>
 
 <!-- Modal -->
 <div id="modal" class="modal" onclick="if(event.target===this)closeModal()">
@@ -325,35 +335,11 @@
   </div>
 </div>
 
-<!-- Bottom Navigation (mobile) -->
-<nav class="bottom-nav">
-  <button class="nav-item active" id="bnav-opportunities" onclick="switchTab('opportunities')">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 3v18h18"/><path d="M7 14l4-4 3 3 4-5"/></svg>
-    <span>Opps</span>
-  </button>
-  <button class="nav-item" id="bnav-positions" onclick="switchTab('positions')">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 9v4m-2-2h4"/></svg>
-    <span>Posiciones</span>
-  </button>
-  <button class="nav-item" id="bnav-reports" onclick="switchTab('reports')">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M14 3H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2V9z"/><path d="M14 3v6h6M8 17v-3m4 3v-6m4 6v-2"/></svg>
-    <span>Informes</span>
-  </button>
-  <button class="nav-item" id="bnav-config" onclick="switchTab('config')">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="3"/><path d="M12 1v2m0 18v2M4.22 4.22l1.42 1.42m12.72 12.72l1.42 1.42M1 12h2m18 0h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
-    <span>Config</span>
-  </button>
-  <button class="nav-item" id="bnav-account" onclick="switchTab('account')">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 4-6 8-6s8 2 8 6"/></svg>
-    <span>Cuenta</span>
-  </button>
-  <button class="nav-item" id="bnav-help" onclick="switchTab('help')">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="10"/><path d="M9 9a3 3 0 015.12 1c0 2-3 3-3 3"/><circle cx="12" cy="17" r=".5" fill="currentColor"/></svg>
-    <span>Ayuda</span>
-  </button>
-</nav>
+<nav class="bottom-nav" aria-label="Módulos"><button data-mod="inicio"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg><span>Inicio</span></button><button data-mod="funding"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h13l-3-3M20 17H7l3 3"/></svg><span>Funding</span></button><button data-mod="yield"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16M20 4v16M8 9v6M12 6v12M16 10v4"/></svg><span>Yield</span></button><button data-mod="cuenta"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg><span>Cuenta</span></button></nav>
 
 <div id="toast-container" class="toast-container"></div>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/hub.js"></script>
+<script src="/static/yield.js"></script>
 </body></html>

@@ -85,7 +85,7 @@ def init_yield_routes(app, auth_required, get_uid, get_persist, worker=None):
         bal = snap.get("balances") or {}
         a = real_acc(uid)
         fund = {"open": len(active), "capital": sum(float(p.capital_used or 0) for p in active), "today": (earn["today"] or {}).get("net", 0), "net_30d": (earn["last_30d"] or {}).get("net", 0),
-                "series": [{"date": x.get("date"), "net": x.get("net")} for x in earn["series"]], "total": total.total_capital if total else None,
+                "series": [{"date": x.get("date"), "net": x.get("net")} for x in earn["series"]], "total": total.total_capital if total and (active or ready(uid)["binance"]) else None,      # sin llaves ni posiciones es solo el valor por defecto
                 "binance_usdt": (bal.get("spot_usdt_free") or 0) + (bal.get("futures_available") or 0) if bal else None}
         y = acc_dict(a) if a else None
         paper = YieldAccount.query.filter_by(user_id=None, kind="paper", rule="C1").first()

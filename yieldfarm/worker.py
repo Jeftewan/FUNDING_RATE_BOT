@@ -100,8 +100,7 @@ class YieldWorker:
             self.ready.wait()
             try:
                 with self.app.app_context():
-                    _, k = self.market.daily()
-                    self.look = self.look or bool(k)        # hay señales nuevas: se evalúan sin esperar la hora
+                    self.market.daily(lambda: setattr(self, "look", True))      # señal nueva: se evalúa sin esperar la hora
                     db.session.remove()
             except Exception as e:
                 log.exception(f"yield diario: {e}")

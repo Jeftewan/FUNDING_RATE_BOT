@@ -1154,25 +1154,25 @@ async function calcEst(oppId, idx) {
       const e = data.estimate;
       let sizingHtml = '';
       if (e.mode === 'spot_perp' && lev > 1) {
-        sizingHtml = `<div style="margin:4px 0;padding:5px 8px;background:#1a1d23;border-radius:6px;font-size:11px;color:#888">
-          Spot: <b style="color:#3b82f6">$${e.spot_size?.toFixed(2)}</b> · Margen futures: <b style="color:#f59e0b">$${e.fut_margin?.toFixed(2)}</b> · Exposicion: <b style="color:#fff">$${e.exposure?.toFixed(2)}</b> (${lev}x)
+        sizingHtml = `<div style="margin:4px 0;padding:5px 8px;background:var(--line);border-radius:6px;font-size:12px;color:var(--ink-2)">
+          Spot: <b style="color:var(--blue)">$${e.spot_size?.toFixed(2)}</b> · Margen futures: <b style="color:var(--orange)">$${e.fut_margin?.toFixed(2)}</b> · Exposicion: <b style="color:var(--ink)">$${e.exposure?.toFixed(2)}</b> (${lev}x)
         </div>`;
       } else if (e.mode === 'spot_perp') {
-        sizingHtml = `<div style="margin:4px 0;padding:5px 8px;background:#1a1d23;border-radius:6px;font-size:11px;color:#888">
-          Spot: <b style="color:#3b82f6">$${e.spot_size?.toFixed(2)}</b> · Short futures: <b style="color:#f59e0b">$${e.fut_margin?.toFixed(2)}</b>
+        sizingHtml = `<div style="margin:4px 0;padding:5px 8px;background:var(--line);border-radius:6px;font-size:12px;color:var(--ink-2)">
+          Spot: <b style="color:var(--blue)">$${e.spot_size?.toFixed(2)}</b> · Short futures: <b style="color:var(--orange)">$${e.fut_margin?.toFixed(2)}</b>
         </div>`;
       } else if (e.mode === 'cross_exchange') {
-        sizingHtml = `<div style="margin:4px 0;padding:5px 8px;background:#1a1d23;border-radius:6px;font-size:11px;color:#888">
-          Margen/lado: <b style="color:#f59e0b">$${e.margin_per_side?.toFixed(2)}</b> · Exposicion/lado: <b style="color:#fff">$${e.exposure_per_side?.toFixed(2)}</b>${lev > 1 ? ` (${lev}x)` : ''}
+        sizingHtml = `<div style="margin:4px 0;padding:5px 8px;background:var(--line);border-radius:6px;font-size:12px;color:var(--ink-2)">
+          Margen/lado: <b style="color:var(--orange)">$${e.margin_per_side?.toFixed(2)}</b> · Exposicion/lado: <b style="color:var(--ink)">$${e.exposure_per_side?.toFixed(2)}</b>${lev > 1 ? ` (${lev}x)` : ''}
         </div>`;
       }
 
       let html = `
         ${sizingHtml}
         <div style="margin:4px 0">
-          <span style="color:#22c55e">$${e.daily_income.toFixed(2)}/dia</span> |
-          <span style="color:#22c55e">$${e.income_3day.toFixed(2)}/3d</span> |
-          Neto: <span style="color:#fff">$${e.net_3day.toFixed(2)}</span> |
+          <span style="color:var(--green)">$${e.daily_income.toFixed(2)}/dia</span> |
+          <span style="color:var(--green)">$${e.income_3day.toFixed(2)}/3d</span> |
+          Neto: <span style="color:var(--ink)">$${e.net_3day.toFixed(2)}</span> |
           Fees: $${e.fees_total.toFixed(2)} |
           BE: ${e.break_even_hours.toFixed(1)}h
         </div>`;
@@ -1187,35 +1187,35 @@ async function calcEst(oppId, idx) {
           // SL en Perp (pierdes en short) + TP en Spot (vendes con ganancia)
           // Ambos al MISMO precio (arriba de entrada)
           html += `
-          <div style="margin-top:6px;padding:6px 8px;background:#1a1d23;border-radius:6px;font-size:12px">
-            <div style="color:#888;margin-bottom:4px">Hedge Spot+Perp (entrada: $${p(s.entry_price)})</div>
+          <div style="margin-top:6px;padding:6px 8px;background:var(--line);border-radius:6px;font-size:12px">
+            <div style="color:var(--ink-2);margin-bottom:4px">Hedge Spot+Perp (entrada: $${p(s.entry_price)})</div>
             <div style="margin-bottom:2px">
-              <span style="color:#ef4444">SL Perp (short): $${p(s.perp_sl_price)} (+${s.perp_sl_pct}%)</span>
+              <span style="color:var(--red)">SL Perp (short): $${p(s.perp_sl_price)} (+${s.perp_sl_pct}%)</span>
             </div>
             <div style="margin-bottom:2px">
-              <span style="color:#22c55e">TP Spot (vender): $${p(s.spot_tp_price)} (+${s.spot_tp_pct}%)</span>
+              <span style="color:var(--green)">TP Spot (vender): $${p(s.spot_tp_price)} (+${s.spot_tp_pct}%)</span>
             </div>
-            <div style="color:#666;margin-top:2px">
+            <div style="color:var(--ink-3);margin-top:2px">
               Liq perp: $${p(s.perp_liq_price)} (+${s.liq_dist_pct}%) |
-              <span style="color:#999">Cierre: ambos al mismo precio</span>
+              <span style="color:var(--ink-2)">Cierre: ambos al mismo precio</span>
             </div>
           </div>`;
         } else if (s.mode === 'cross_exchange') {
           // Cross-exchange: TP de un lado = SL del otro (cierre conjunto)
           html += `
-          <div style="margin-top:6px;padding:6px 8px;background:#1a1d23;border-radius:6px;font-size:12px">
-            <div style="color:#888;margin-bottom:4px">Cross-Exchange (liq dist: ${s.liq_dist_pct}%)</div>
+          <div style="margin-top:6px;padding:6px 8px;background:var(--line);border-radius:6px;font-size:12px">
+            <div style="color:var(--ink-2);margin-bottom:4px">Cross-Exchange (liq dist: ${s.liq_dist_pct}%)</div>
             <div style="margin-bottom:3px"><b>LONG</b> (entrada: $${p(s.long_entry)}):
-              <br><span style="color:#ef4444">&nbsp;SL: $${p(s.long_sl_price)} (-${s.long_sl_pct}%)</span> &nbsp;
-              <span style="color:#22c55e">TP: $${p(s.long_tp_price)} (+${s.long_tp_pct}%)</span>
-              <span style="color:#666"> | Liq: $${p(s.long_liq_price)}</span>
+              <br><span style="color:var(--red)">&nbsp;SL: $${p(s.long_sl_price)} (-${s.long_sl_pct}%)</span> &nbsp;
+              <span style="color:var(--green)">TP: $${p(s.long_tp_price)} (+${s.long_tp_pct}%)</span>
+              <span style="color:var(--ink-3)"> | Liq: $${p(s.long_liq_price)}</span>
             </div>
             <div style="margin-bottom:3px"><b>SHORT</b> (entrada: $${p(s.short_entry)}):
-              <br><span style="color:#ef4444">&nbsp;SL: $${p(s.short_sl_price)} (+${s.short_sl_pct}%)</span> &nbsp;
-              <span style="color:#22c55e">TP: $${p(s.short_tp_price)} (-${s.short_tp_pct}%)</span>
-              <span style="color:#666"> | Liq: $${p(s.short_liq_price)}</span>
+              <br><span style="color:var(--red)">&nbsp;SL: $${p(s.short_sl_price)} (+${s.short_sl_pct}%)</span> &nbsp;
+              <span style="color:var(--green)">TP: $${p(s.short_tp_price)} (-${s.short_tp_pct}%)</span>
+              <span style="color:var(--ink-3)"> | Liq: $${p(s.short_liq_price)}</span>
             </div>
-            <div style="color:#999;margin-top:2px;font-size:11px">
+            <div style="color:var(--ink-2);margin-top:2px;font-size:12px">
               TP Long = SL Short (precio sube) | TP Short = SL Long (precio baja)
             </div>
           </div>`;
@@ -1270,7 +1270,7 @@ function showStepsModal(data) {
       <div class="est-row"><span>Fees (entrada+salida)</span><span>$${data.fees_total?.toFixed(2)}</span></div>
       <div class="est-row"><span>Break-even</span><span>${data.break_even_hours?.toFixed(1)}h</span></div>
     </div>
-    <p style="font-size:11px;color:#f59e0b;margin-top:8px">
+    <p style="font-size:12px;color:var(--orange);margin-top:8px">
       Ejecuta estos pasos manualmente en el exchange. El bot monitoreara los pagos automaticamente.
     </p>`;
   document.getElementById('modal').classList.add('open');
@@ -1675,7 +1675,7 @@ function showExecResult(title, data, isDry, job) {
 
   let extra = '';
   if (ex.leverage) {
-    extra += `<div class="est-row"><span>Leverage (aislado)</span><span class="est-val">x${ex.leverage}${ex.max_leverage ? ` <span style="font-size:10px;color:var(--text-secondary)">máx x${ex.max_leverage}</span>` : ''}</span></div>`;
+    extra += `<div class="est-row"><span>Leverage (aislado)</span><span class="est-val">x${ex.leverage}${ex.max_leverage ? ` <span style="font-size:12px;color:var(--text-secondary)">máx x${ex.max_leverage}</span>` : ''}</span></div>`;
   }
   if (liq && liq.liq_price) {
     extra += `<div class="est-row"><span>Liquidación est. del short</span><span class="est-val" style="color:${liq.warning ? 'var(--red)' : 'inherit'}">$${(+liq.liq_price).toPrecision(6)} (+${liq.liq_distance_pct}%)</span></div>`;
@@ -1717,7 +1717,7 @@ function showExecResult(title, data, isDry, job) {
     <div class="est-summary">
       ${extra}
       ${fees != null ? `<div class="est-row"><span>Fees ${ex.exit_fees_usd != null ? 'de salida' : 'de entrada'}${isDry ? ' (est.)' : ' (reales)'}</span><span class="est-val">$${(+fees).toFixed(4)}</span></div>` : ''}
-      ${ids ? `<div class="est-row"><span>Órdenes</span><span style="font-size:10px">${ids}</span></div>` : ''}
+      ${ids ? `<div class="est-row"><span>Órdenes</span><span style="font-size:12px">${ids}</span></div>` : ''}
     </div>
     ${isDry && _execContinue && !(w && !w.ok) ? `<button class="btn btn-danger" style="width:100%;margin-top:10px" onclick="(window._runExecContinue&&window._runExecContinue())">Ejecutar órdenes reales</button>` : ''}`;
   document.getElementById('modal').classList.add('open');
@@ -1834,7 +1834,7 @@ function renderPositions(data) {
 
   if (summary.importable) {
     document.getElementById('capital-bar').insertAdjacentHTML('beforeend',
-      `<div class="cap-item"><button class="pos-ai-btn" onclick="switchTab('account')" title="Hay posiciones en tu Binance que basyo no está siguiendo">${summary.importable} por importar</button></div>`);
+      `<div class="cap-item"><button class="pos-ai-btn" onclick="H.go('cuenta','account')" title="Hay posiciones en tu Binance que basyo no está siguiendo">${summary.importable} por importar</button></div>`);
   }
 
   // Alerts
@@ -1850,7 +1850,7 @@ function renderPositions(data) {
     el.innerHTML = `<div class="empty-state">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M12 10v4m-2-2h4"/></svg>
       <div class="empty-title">Sin posiciones activas</div>
-      <div class="empty-sub"><span class="empty-cta" onclick="switchTab('opportunities')">Ir a Oportunidades</span></div>
+      <div class="empty-sub"><span class="empty-cta" onclick="H.go('funding','opportunities')">Ir a Oportunidades</span></div>
     </div>`;
     return;
   }
@@ -1948,7 +1948,7 @@ function renderPositions(data) {
             $${p.est_fees_total?.toFixed(2)}
           </span>
         </div>
-        ${p.entry_basis_usd != null ? `<div class="pos-field"><span class="label" title="(precio perp − precio spot de entrada) × cantidad, con fills reales. Slippage de entrada vs mid: ${p.entry_slippage_usd != null ? '$' + (+p.entry_slippage_usd).toFixed(2) : '—'} (ya incluido). Se realiza al cerrar, junto con el basis de salida.">Basis entrada</span><span class="value" style="color:${p.entry_basis_usd >= 0 ? 'var(--green)' : 'var(--red)'}">${p.entry_basis_usd >= 0 ? '+' : '−'}$${Math.abs(p.entry_basis_usd).toFixed(2)}${p.entry_basis_pct != null ? ` <span style="font-size:10px;opacity:.7">(${(+p.entry_basis_pct).toFixed(3)}%)</span>` : ''}</span></div>` : ''}
+        ${p.entry_basis_usd != null ? `<div class="pos-field"><span class="label" title="(precio perp − precio spot de entrada) × cantidad, con fills reales. Slippage de entrada vs mid: ${p.entry_slippage_usd != null ? '$' + (+p.entry_slippage_usd).toFixed(2) : '—'} (ya incluido). Se realiza al cerrar, junto con el basis de salida.">Basis entrada</span><span class="value" style="color:${p.entry_basis_usd >= 0 ? 'var(--green)' : 'var(--red)'}">${p.entry_basis_usd >= 0 ? '+' : '−'}$${Math.abs(p.entry_basis_usd).toFixed(2)}${p.entry_basis_pct != null ? ` <span style="font-size:12px;opacity:.7">(${(+p.entry_basis_pct).toFixed(3)}%)</span>` : ''}</span></div>` : ''}
         <div class="pos-field"><span class="label" title="Funding − fees${p.realized_price_pnl ? ' + PnL de precio de cierres parciales' : ''}. El PnL de precio (basis + slippage) se suma al cerrar.">Neto</span><span class="value" style="color:${earnColor};font-weight:700">$${p.net_earned?.toFixed(2)}</span></div>
         ${realReturnField(p)}
       </div>
@@ -2407,7 +2407,7 @@ let _lastHistoryData = [];
 function fmtRealReturn(roc, apr) {
   if (roc == null) return '—';
   const s = `${roc >= 0 ? '+' : ''}${roc.toFixed(2)}%`;
-  return apr == null ? s : `${s} <span style="font-size:10px;opacity:.75">· ${apr.toFixed(1)}% anual</span>`;
+  return apr == null ? s : `${s} <span style="font-size:12px;opacity:.75">· ${apr.toFixed(1)}% anual</span>`;
 }
 
 function realReturnField(p) {
@@ -2477,7 +2477,7 @@ function _drawHistoryRows(container, ordered, limit) {
       ? `<button class="hist-edit" onclick="editHistEarnings('${h.id}')" title="Editar ganancia/fees manualmente" aria-label="Editar">✎</button>`
       : '';
     const editedMark = h.notes
-      ? ' <span title="Editado manualmente" style="opacity:.6;font-size:11px">✎</span>'
+      ? ' <span title="Editado manualmente" style="opacity:.6;font-size:12px">✎</span>'
       : '';
     // Desglose del neto real: funding + PnL de precio (fills reales) − fees.
     const ex = h.exec || {};
@@ -2558,7 +2558,7 @@ async function loadConfig() {
     if (real) {
       const rb = cfg.real_balances || {};
       rc.innerHTML = `Capital real (sincronizado): <strong>$${(+cfg.total_capital).toFixed(2)}</strong>
-        <span style="font-size:10px;color:var(--text-secondary)">Spot $${(+rb.spot || 0).toFixed(2)} · Futuros $${(+rb.futures || 0).toFixed(2)}${rb.wallet ? ` · Wallet BSC $${(+rb.wallet).toFixed(2)}` : ''} + capital en posiciones</span>`;
+        <span style="font-size:12px;color:var(--text-secondary)">Spot $${(+rb.spot || 0).toFixed(2)} · Futuros $${(+rb.futures || 0).toFixed(2)}${rb.wallet ? ` · Wallet BSC $${(+rb.wallet).toFixed(2)}` : ''} + capital en posiciones</span>`;
     }
     document.getElementById('cfg-max-pos').value = cfg.max_positions;
     document.getElementById('cfg-alert-min').value = cfg.alert_minutes_before;
@@ -2701,11 +2701,11 @@ async function loadAccount() {
 
     el.innerHTML = EXCHANGES.map(ex => {
       const hasKey = keyMap[ex] || false;
-      const statusIcon = hasKey ? '<span style="color:#22c55e">&#10003; Configurada</span>' : '<span style="color:#555">No configurada</span>';
+      const statusIcon = hasKey ? '<span style="color:var(--green)">&#10003; Configurada</span>' : '<span style="color:var(--ink-3)">No configurada</span>';
       return `
         <div class="cfg-section" style="margin:6px 0;padding:12px">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-            <strong style="font-size:12px;color:#fff">${ex}</strong>
+            <strong style="font-size:12px;color:var(--ink)">${ex}</strong>
             ${statusIcon}
           </div>
           <div class="cfg-grid" style="grid-template-columns:1fr 1fr">
@@ -2714,10 +2714,10 @@ async function loadAccount() {
             ${ex === 'OKX' || ex === 'Bitget' ? `<label>Passphrase<input type="password" id="ek-pass-${ex}" class="inp" placeholder="${hasKey ? '••••••••' : 'Passphrase'}"></label>` : ''}
           </div>
           <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn btn-primary" onclick="saveExchangeKey('${ex}')" style="font-size:11px;padding:4px 12px">Guardar</button>
-            ${hasKey ? `<button class="btn btn-calc" onclick="testExchangeKey('${ex}')" style="font-size:11px;padding:4px 12px">Probar conexión</button>` : ''}
-            ${hasKey ? `<button class="btn btn-danger" onclick="deleteExchangeKey('${ex}')" style="font-size:11px;padding:4px 12px">Eliminar</button>` : ''}
-            <span id="ek-status-${ex}" style="font-size:11px;align-self:center"></span>
+            <button class="btn btn-primary" onclick="saveExchangeKey('${ex}')" style="font-size:12px;padding:4px 12px">Guardar</button>
+            ${hasKey ? `<button class="btn btn-calc" onclick="testExchangeKey('${ex}')" style="font-size:12px;padding:4px 12px">Probar conexión</button>` : ''}
+            ${hasKey ? `<button class="btn btn-danger" onclick="deleteExchangeKey('${ex}')" style="font-size:12px;padding:4px 12px">Eliminar</button>` : ''}
+            <span id="ek-status-${ex}" style="font-size:12px;align-self:center"></span>
           </div>
         </div>`;
     }).join('');
@@ -2802,7 +2802,7 @@ async function loadBinancePanel() {
     if (!res.ok) return;
     const data = await res.json();
     if (!data.connected) {
-      el.innerHTML = '<span style="font-size:11px;color:#555">Configura tus API keys de Binance arriba para sincronizar tu cuenta.</span>';
+      el.innerHTML = '<span style="font-size:12px;color:var(--ink-3)">Configura tus API keys de Binance arriba para sincronizar tu cuenta.</span>';
       return;
     }
     const snap = data.snapshot;
@@ -2821,7 +2821,7 @@ async function loadBinancePanel() {
     }
     if (mode.multi_assets) {
       modeHtml += `<div class="exec-warn">Futuros en modo Multi-Assets: solo admite margen cruzado y basyo opera en <strong>aislado</strong>.
-        <button class="btn btn-danger" style="font-size:11px;padding:3px 10px;margin-left:6px" onclick="disableMultiAssets()">Desactivar Multi-Assets</button></div>`;
+        <button class="btn btn-danger" style="font-size:12px;padding:3px 10px;margin-left:6px" onclick="disableMultiAssets()">Desactivar Multi-Assets</button></div>`;
     }
     const permRows = (perm.errors || []).map(e => `<div class="exec-warn">${e}</div>`).join('')
       + (perm.warnings || []).map(w => `<div class="exec-note">⚠ ${w}</div>`).join('');
@@ -2834,24 +2834,24 @@ async function loadBinancePanel() {
         <div><span class="label">Futuros wallet</span><strong>${_usd(bal.futures_wallet)}</strong></div>
         <div><span class="label">PnL no realizado</span><strong style="color:${(bal.futures_unrealized || 0) >= 0 ? 'var(--green)' : 'var(--red)'}">${_usd(bal.futures_unrealized)}</strong></div>
         <div><span class="label">Modo posición</span><strong>${mode.hedge_mode == null ? '—' : (mode.hedge_mode ? 'Hedge' : 'One-way')}</strong></div>
-        <div><span class="label">Último sync</span><strong style="font-size:11px">${when}</strong></div>
+        <div><span class="label">Último sync</span><strong style="font-size:12px">${when}</strong></div>
       </div>
       ${modeHtml}${permRows}
       <label class="exec-twap" style="margin-top:8px"><input type="checkbox" id="bn-auto-transfer" ${cfg.auto_transfer ? 'checked' : ''} onchange="saveAutoTransfer(this.checked)">
         Transferir USDT automáticamente entre Spot y Futuros antes de abrir (requiere permiso "Universal Transfer")</label>
       ${drift.length ? `<div style="margin-top:8px">${drift.map(x => `<div class="exec-warn">${x.symbol}: ${x.msg}</div>`).join('')}</div>` : ''}
       ${imp.length ? `
-        <div style="margin-top:10px;font-size:12px;color:#fff">Posiciones en Binance no seguidas por basyo</div>
+        <div style="margin-top:10px;font-size:12px;color:var(--ink)">Posiciones en Binance no seguidas por basyo</div>
         <table class="exec-table" style="margin-top:4px">
           <thead><tr><th>Símbolo</th><th>Short</th><th>Spot</th><th>Cobertura</th><th>Lev.</th><th></th></tr></thead>
           <tbody>${imp.map(p => `<tr>
             <td>${p.symbol}</td><td>${_fmtQty(p.qty)}</td><td>${_fmtQty(p.spot_held)}</td>
             <td style="color:${p.hedged_pct >= 95 ? 'var(--green)' : 'var(--red)'}">${p.hedged_pct}%</td>
             <td>x${p.leverage || '—'} ${p.margin_mode || ''}</td>
-            <td><button class="btn btn-primary" style="font-size:10px;padding:2px 8px" onclick="importBinancePos('${p.symbol}')">Importar</button></td>
+            <td><button class="btn btn-primary" style="font-size:12px;padding:2px 8px" onclick="importBinancePos('${p.symbol}')">Importar</button></td>
           </tr>`).join('')}</tbody>
         </table>` : ''}
-      <div style="margin-top:10px"><button class="btn btn-calc" style="font-size:11px;padding:4px 12px" onclick="syncBinance(this)">Sincronizar ahora</button></div>`;
+      <div style="margin-top:10px"><button class="btn btn-calc" style="font-size:12px;padding:4px 12px" onclick="syncBinance(this)">Sincronizar ahora</button></div>`;
   } catch (e) {
     console.error('loadBinancePanel error:', e);
   }
@@ -2916,23 +2916,23 @@ async function loadWalletPanel() {
     if (w) {
       el.innerHTML = `
         <div class="bn-grid">
-          <div><span class="label">Dirección</span><strong style="font-size:10px;word-break:break-all">${w.address}</strong></div>
+          <div><span class="label">Dirección</span><strong style="font-size:12px;word-break:break-all">${w.address}</strong></div>
           <div><span class="label">USDT</span><strong>${_usd(sd.usdt)}</strong></div>
           <div><span class="label">BNB (gas)</span><strong>${sd.bnb != null ? (+sd.bnb).toFixed(4) : '—'}</strong></div>
         </div>
         ${sd.bnb != null && sd.bnb < 0.005 ? '<div class="exec-warn">Poco BNB para gas: deposita al menos 0.01 BNB.</div>' : ''}
-        <div style="margin-top:8px"><button class="btn btn-danger" style="font-size:11px;padding:4px 12px" onclick="deleteWallet()">Quitar wallet de basyo</button></div>`;
+        <div style="margin-top:8px"><button class="btn btn-danger" style="font-size:12px;padding:4px 12px" onclick="deleteWallet()">Quitar wallet de basyo</button></div>`;
       return;
     }
     el.innerHTML = `
-      <p style="font-size:11px;color:var(--text-secondary);line-height:1.6">
+      <p style="font-size:12px;color:var(--text-secondary);line-height:1.6">
         Muchos tokens con perpetuo en Binance solo tienen spot en <strong>Binance Alpha</strong> (on-chain). Binance no ofrece API para operar Alpha,
         así que basyo compra el spot en BSC con una <strong>wallet dedicada</strong> y abre el short en Binance.</p>
       <div class="exec-warn" style="margin:6px 0">Usa una wallet NUEVA solo para basyo, con el saldo que estés dispuesto a arriesgar. Nunca tu wallet principal.
         La llave se guarda cifrada y basyo firma swaps por ti. Tú depositas y retiras los fondos.</div>
-      <label style="font-size:11px">Private key (hex)<input type="password" id="wallet-pk" class="inp" placeholder="0x…"></label>
+      <label style="font-size:12px">Private key (hex)<input type="password" id="wallet-pk" class="inp" placeholder="0x…"></label>
       <label class="exec-twap"><input type="checkbox" id="wallet-accept"> Entiendo el riesgo y es una wallet dedicada</label>
-      <div style="margin-top:8px"><button class="btn btn-primary" style="font-size:11px;padding:4px 12px" onclick="saveWallet()">Guardar wallet</button></div>`;
+      <div style="margin-top:8px"><button class="btn btn-primary" style="font-size:12px;padding:4px 12px" onclick="saveWallet()">Guardar wallet</button></div>`;
   } catch (e) {
     console.error('loadWalletPanel error:', e);
   }

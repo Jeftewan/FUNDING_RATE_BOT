@@ -2,6 +2,7 @@
 
 `Market.tick()` es barato (una o dos lecturas por ciclo) y lo usa el motor. `Market.daily()` es lento (minutos) y corre en su propio hilo.
 """
+import json
 import logging
 import math
 import os
@@ -20,6 +21,7 @@ HOUR, DAY = 3600, 86400
 MIN_TVL = float(os.environ.get("YIELD_MIN_TVL", "50000"))
 ND = 62                                 # días de historia del perp (la peor subida mira 60)
 NEED = se.WARM + 3                      # días de liquidez que hacen falta
+SEED = Path(__file__).resolve().parent / "seed_depth.json"
 MODEL = Path(__file__).resolve().parent.parent / "models" / "yield_model.joblib"
 
 
@@ -151,6 +153,19 @@ class Market:
         self.load()
         return True
 
+    def seed(self):
+        """Primer arranque: lecturas del estudio, para no esperar horas al RPC público."""
+        if db.session.query(YieldDepth.day).first() or not SEED.exists():
+            return 0
+        d, ids, n = json.loads(SEED.read_text()), set(self.meta), 0
+        for pid, rows in d["pools"].items():
+            for day, r in zip(d["days"], rows if pid in ids else []):
+                if r:
+                    db.session.add(YieldDepth(pool_id=pid, day=day, density=r[0], fee=r[1], source="seed"))
+                    n += 1
+        db.session.commit()
+        return n
+
     def backfill(self, budget=None):
         """Liquidez de los días que falten, del más reciente al más viejo. → lecturas hechas. Se corta a los `budget` segundos."""
         t0, today = time.time(), day_of(self.clock())
@@ -245,18 +260,24 @@ class Market:
             db.session.rollback()
             log.warning(f"yield sombra {r.sym}: {type(e).__name__}: {e}")
 
-    def daily(self):
-        """Todo lo lento, en orden. Se puede llamar cada hora: solo hace lo que falta."""
+    def daily(self, ready=lambda: None):
+        """Todo lo lento, en orden. Se puede llamar cada hora: solo hace lo que falta. `ready()` avisa de que hay señales nuevas."""
         today = day_of(self.clock())
         if not self.meta or getattr(self, "_uni", 0) != today:
             if self.universe():
                 self._uni = today
         a = defi.kamino_apy()
         self.apy = a if a is not None else self.apy
+        self.seed()
+        k = self.signals()                                            # primero lo que ya se puede calcular; el relleno es lento
+        if k:
+            ready()
         n = self.backfill(budget=1500)
-        k = self.signals()
+        if n and self.signals():
+            k += 1
+            ready()
         if n or k:
-            log.info(f"yield diario: {n} lecturas de liquidez, {k} señales")
+            log.info(f"yield diario: {n} lecturas de liquidez, señales {'nuevas' if k else 'sin cambios'}")
         cut = int(self.clock()) - 400 * DAY
         YieldSnapshot.query.filter(YieldSnapshot.ts < cut).delete()
         db.session.commit()
