@@ -1,4 +1,5 @@
 """Fuentes de datos del módulo Yield: RPC de Solana, GeckoTerminal, Raydium, Orca y Binance. Las comparten el estudio y la operación."""
+import base64
 import collections
 import hashlib
 import json
@@ -221,3 +222,60 @@ def perp_hours(symbol, since):
     if k is None or f is None:
         return None
     return {"k": [[z[0] // 1000, float(z[4]), float(z[7])] for z in k], "funding": [[z["fundingTime"] // 1000, float(z["fundingRate"])] for z in f]}
+
+
+# ── Liquidez de días pasados, desde los eventos de swap ───────────
+def block_at(target, slot, t):
+    """Slot con hora a ≤ 5 min de `target`, partiendo de un (slot, hora) conocido."""
+    pace = 0.25
+    for _ in range(12):
+        if abs(t - target) <= 300:
+            return slot, t
+        nxt = int(slot + (target - t) / pace)
+        for k in range(10):
+            nt = rpc("getBlockTime", [nxt + k], tries=2)
+            if nt:
+                break
+        else:
+            return None, None
+        nxt += k
+        if nt != t and nxt != slot:
+            pace = min(0.6, max(0.1, (nt - t) / (nxt - slot)))
+        slot, t = nxt, nt
+    return slot, t
+
+
+def liq_day(p, sig, t_anchor, n=3):
+    """Hasta `n` lecturas de liquidez antes del ancla, separadas en el tiempo."""
+    s = rpc("getSignaturesForAddress", [p["id"], {"before": sig, "limit": 200}])
+    if s is None:
+        return None
+    ok = [z for z in s if not z["err"] and z["blockTime"] > t_anchor - 30 * HOUR]     # nada de días anteriores
+    if not ok:
+        return []
+    order = [int(i * (len(ok) - 1) / 8) for i in (0, 4, 8, 2, 6, 1, 3, 5, 7)]
+    got, lost = [], False
+    for i in dict.fromkeys(order):
+        tx = rpc("getTransaction", [ok[i]["signature"], {"encoding": "json", "maxSupportedTransactionVersion": 1}], tries=3)
+        ev, lost = None, lost or not tx
+        for l in ((tx or {}).get("meta") or {}).get("logMessages") or []:
+            if l.startswith("Program data: "):
+                ev = parse_event(base64.b64decode(l[14:]), p) or ev
+        if ev:
+            got.append([ok[i]["blockTime"], ev["D"], ev["px"], ev["fee"]])
+        if len(got) >= n:
+            break
+    return got if got or not lost else None         # None = fallo de red: se reintenta en otra corrida
+
+
+def anchor(day):
+    """Firma de una transacción cualquiera a las 21:00 UTC del día: punto de partida para leer hacia atrás. (firma, hora) o None."""
+    slot, now = rpc("getSlot", []), int(time.time())
+    if not slot:
+        return None
+    s, t = block_at(day + ANCHOR_HOUR * HOUR, slot, now)
+    for k in range(8 if s else 0):
+        b = rpc("getBlock", [s + k, {"transactionDetails": "signatures", "rewards": False, "maxSupportedTransactionVersion": 1}], tries=2)
+        if b and b.get("signatures"):
+            return b["signatures"][0], t
+    return None

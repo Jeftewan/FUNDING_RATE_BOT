@@ -177,14 +177,16 @@ def explain(sim) -> str:
 
 
 def status(sig):
-    """'ok' | 'failed' | None (no se ve todavía)."""
+    """'ok' | 'failed' | 'unknown' (el RPC no respondió) | None (no aparece en la red)."""
     v = so.rpc("getSignatureStatuses", [[sig], {"searchTransactionHistory": True}])
-    s = (v or {}).get("value", [None])[0]
+    if v is None:
+        return "unknown"
+    s = v["value"][0]
     if not s:
         return None
     if s.get("err"):
         return "failed"
-    return "ok" if s.get("confirmationStatus") in ("confirmed", "finalized") else None
+    return "ok" if s.get("confirmationStatus") in ("confirmed", "finalized") else "unknown"
 
 
 def send(wallet: Wallet, ixs=None, signers=(), units=600_000, price=20_000, tables=(), raw=None, on_sent=None, timeout=75) -> str:
@@ -220,16 +222,6 @@ def send(wallet: Wallet, ixs=None, signers=(), units=600_000, price=20_000, tabl
     if st == "ok":
         return sig
     raise ChainError("La transacción no se confirmó" + ("" if seen else " (el RPC no la aceptó)"), sent=sig if st != "failed" else None)
-
-
-def wait_final(sig, tries=6):
-    """Resultado definitivo de una firma guardada: 'ok', 'failed' o None si nunca entró."""
-    for _ in range(tries):
-        s = status(sig)
-        if s:
-            return s
-        time.sleep(3)
-    return None
 
 
 def token_changes(sig, owner) -> dict:

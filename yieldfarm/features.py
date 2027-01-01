@@ -27,6 +27,15 @@ def log_margin(fee, D, var):
     return math.log(max(float(np.nansum(fee)), _E) / lvr + 0.02) if lvr > 0 else float("nan")
 
 
+def daily(s, nd):
+    """De las series de `series.build` a las diarias que usa `build`."""
+    lp = np.log(s["pp"]).reshape(nd, 24)
+    vol = s["fee_h"] / (s["fee"] * s["lp"])
+    return dict(fee=s["fee_d"], vol=vol.reshape(nd, 24).sum(1), D=s["Df"], var=s["var"], ret=np.diff(lp[:, -1], prepend=np.nan), perp_vol=s["pv_d"],
+                fund=s["fund_d"], gap=s["gap_d"], fee_rate=s["fee"], dynamic=s.get("dyn", False),
+                is_tradfi=s["kind"] == "tradfi", is_orca=s["venue"] == "orca")
+
+
 def build(s: dict, d: int):
     """Vector para decidir en `d`, o None sin 14 días completos.
 

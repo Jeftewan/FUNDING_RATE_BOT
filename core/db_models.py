@@ -428,3 +428,140 @@ class ScoreSnapshot(db.Model):
     __table_args__ = (
         db.Index("idx_ss_symbol_exchange", "symbol", "exchange", "captured_at"),
     )
+
+
+# ── Módulo Yield (docs/arquitectura/yield.md) ─────────────────────────────────
+class YieldPool(db.Model):
+    """Pool que se vigila. `signal`: señal del día y variables; `live`: último estado leído de la cadena."""
+    __tablename__ = "yield_pools"
+
+    id = db.Column(db.String(64), primary_key=True)
+    venue = db.Column(db.String(20), nullable=False)
+    sym = db.Column(db.String(32), nullable=False)
+    mint = db.Column(db.String(64), nullable=False)
+    perp = db.Column(db.String(32), nullable=False)
+    meta = db.Column(db.JSON, default=dict)
+    active = db.Column(db.Boolean, default=True, index=True)
+    swap_cost = db.Column(db.Float)
+    signal_day = db.Column(db.Integer)                  # época del día UTC de `signal`
+    signal = db.Column(db.JSON, default=dict)
+    live = db.Column(db.JSON, default=dict)
+    updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class YieldSnapshot(db.Model):
+    """Estado horario de cada pool y su perp. `growth_*` = comisiones por unidad de liquidez según el contador del pool (exactas)."""
+    __tablename__ = "yield_snapshots"
+
+    id = db.Column(db.Integer, primary_key=True)
+    pool_id = db.Column(db.String(64), nullable=False)
+    ts = db.Column(db.Integer, nullable=False)          # época, hora cerrada
+    px = db.Column(db.Float)
+    density = db.Column(db.Float)
+    growth_tok = db.Column(db.Float)
+    growth_usd = db.Column(db.Float)
+    perp_px = db.Column(db.Float)
+    perp_funding = db.Column(db.Float)
+    open_interest = db.Column(db.Float)
+    perp_vol = db.Column(db.Float)
+
+    __table_args__ = (db.UniqueConstraint("pool_id", "ts", name="uq_yield_snapshot"),)
+
+
+class YieldDepth(db.Model):
+    """Lectura diaria de liquidez (21:00 UTC), la que usa la señal."""
+    __tablename__ = "yield_depth"
+
+    pool_id = db.Column(db.String(64), primary_key=True)
+    day = db.Column(db.Integer, primary_key=True)
+    density = db.Column(db.Float)                       # None = ese día no hubo operaciones
+    fee = db.Column(db.Float)
+    source = db.Column(db.String(10), default="live")   # live | backfill
+
+
+class YieldAccount(db.Model):
+    """Una cartera: la real de un usuario o una de papel del sistema (user_id nulo)."""
+    __tablename__ = "yield_accounts"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    kind = db.Column(db.String(10), nullable=False, default="paper")     # paper | real
+    rule = db.Column(db.String(10), nullable=False, default="C1")
+    status = db.Column(db.String(12), nullable=False, default="off")     # off | on | paused
+    config = db.Column(db.JSON, default=dict)
+    state = db.Column(db.JSON, default=dict)
+    cash = db.Column(db.Float, default=0)                                # solo papel
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (db.UniqueConstraint("user_id", "kind", "rule", name="uq_yield_account"),)
+
+
+class YieldPosition(db.Model):
+    """LP + short. `steps` guarda cada paso con su firma u orden ANTES de enviarlo: con eso se retoma tras un corte."""
+    __tablename__ = "yield_positions"
+
+    id = db.Column(db.Integer, primary_key=True)
+    account_id = db.Column(db.Integer, db.ForeignKey("yield_accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+    pool_id = db.Column(db.String(64), nullable=False)
+    sym = db.Column(db.String(32), nullable=False)
+    perp = db.Column(db.String(32), nullable=False)
+    venue = db.Column(db.String(20), nullable=False)
+    status = db.Column(db.String(12), nullable=False, default="opening", index=True)   # opening | open | closing | closed | failed
+    opened_at = db.Column(db.Integer)
+    closed_at = db.Column(db.Integer)
+    size_usd = db.Column(db.Float)                      # LP
+    capital_usd = db.Column(db.Float)                   # LP + garantía
+    leverage = db.Column(db.Integer, default=1)
+    width = db.Column(db.Float)
+    px0 = db.Column(db.Float)
+    perp0 = db.Column(db.Float)
+    tick_lo = db.Column(db.Integer)
+    tick_hi = db.Column(db.Integer)
+    liquidity = db.Column(db.String(48))                # u128 como texto
+    nft = db.Column(db.String(64))
+    short_qty = db.Column(db.Float, default=0)
+    ratio = db.Column(db.Float, default=1)              # unidades de perp por token
+    exit_reason = db.Column(db.String(24))
+    steps = db.Column(db.JSON, default=list)
+    entry = db.Column(db.JSON, default=dict)            # señal y estimación con las que se entró
+    live = db.Column(db.JSON, default=dict)             # última valoración, para la interfaz
+    pnl = db.Column(db.Float)                           # neto al cerrar, suma del libro
+
+
+class YieldLedger(db.Model):
+    """Libro: cada movimiento de dinero con su comprobante. El PnL sale siempre de aquí."""
+    __tablename__ = "yield_ledger"
+
+    id = db.Column(db.Integer, primary_key=True)
+    account_id = db.Column(db.Integer, db.ForeignKey("yield_accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+    position_id = db.Column(db.Integer, db.ForeignKey("yield_positions.id", ondelete="CASCADE"), index=True)
+    ts = db.Column(db.Integer, nullable=False)
+    kind = db.Column(db.String(16), nullable=False)     # swap | lp | fee | perp | perp_fee | funding | gas | lend
+    usd = db.Column(db.Float, nullable=False)           # + entra, − sale
+    qty = db.Column(db.Float)
+    ref = db.Column(db.String(100))                     # firma u orden
+    note = db.Column(db.String(200))
+
+
+class YieldEquity(db.Model):
+    """Resultado acumulado por cartera y hora."""
+    __tablename__ = "yield_equity"
+
+    account_id = db.Column(db.Integer, db.ForeignKey("yield_accounts.id", ondelete="CASCADE"), primary_key=True)
+    ts = db.Column(db.Integer, primary_key=True)
+    pnl = db.Column(db.Float, default=0)                # acumulado, realizado + abierto
+    equity = db.Column(db.Float)
+    used = db.Column(db.Float, default=0)               # capital en posiciones
+
+
+class YieldPrediction(db.Model):
+    """Lo que el modelo en sombra habría dicho, para compararlo con lo que pasó."""
+    __tablename__ = "yield_predictions"
+
+    pool_id = db.Column(db.String(64), primary_key=True)
+    day = db.Column(db.Integer, primary_key=True)
+    model = db.Column(db.String(40), primary_key=True)
+    predicted = db.Column(db.Float)
+    rule = db.Column(db.Float)
+    features = db.Column(db.JSON)
+    actual = db.Column(db.Float)                        # margen de los 7 días siguientes, cuando se conoce

@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from yieldfarm.sources import (ANCHOR_HOUR, DAY, FAPI, GECKO, GECKO_RATE, HOUR, http, list_pools, parse_event, rpc)      # noqa: E402
+from yieldfarm.sources import (ANCHOR_HOUR, DAY, FAPI, GECKO, GECKO_RATE, HOUR, block_at, http, liq_day, list_pools, parse_event, rpc)      # noqa: E402
 
 OUT = ROOT / "cache" / os.environ.get("YIELD_OUT", "yield")          # otra carpeta = otro periodo
 DAYS = int(os.environ.get("YIELD_DAYS", "150"))
@@ -130,26 +130,6 @@ def step_perp(only):
         print(f"perp {s} velas {len(k)} funding {len(fu)}", flush=True)
 
 
-def block_at(target, slot, t):
-    """Slot con hora a ≤ 5 min de `target`, partiendo de un (slot, hora) conocido."""
-    pace = 0.25
-    for _ in range(12):
-        if abs(t - target) <= 300:
-            return slot, t
-        nxt = int(slot + (target - t) / pace)
-        for k in range(10):
-            nt = rpc("getBlockTime", [nxt + k], tries=2)
-            if nt:
-                break
-        else:
-            return None, None
-        nxt += k
-        if nt != t and nxt != slot:
-            pace = min(0.6, max(0.1, (nt - t) / (nxt - slot)))
-        slot, t = nxt, nt
-    return slot, t
-
-
 def step_anchors(_):
     f = OUT / "anchors.json"
     a, asof = load(f, {}), load(OUT / "pools.json", {"asof": int(time.time())})["asof"]
@@ -174,29 +154,6 @@ def step_anchors(_):
     with ThreadPoolExecutor(10) as ex:
         list(ex.map(run, todo))
     print(f"anclas {len(a)} de {len(days)}", flush=True)
-
-
-def liq_day(p, sig, t_anchor, n=3):
-    """Hasta `n` lecturas de liquidez antes del ancla, separadas en el tiempo."""
-    s = rpc("getSignaturesForAddress", [p["id"], {"before": sig, "limit": 200}])
-    if s is None:
-        return None
-    ok = [z for z in s if not z["err"] and z["blockTime"] > t_anchor - 30 * HOUR]     # nada de días anteriores
-    if not ok:
-        return []
-    order = [int(i * (len(ok) - 1) / 8) for i in (0, 4, 8, 2, 6, 1, 3, 5, 7)]
-    got, lost = [], False
-    for i in dict.fromkeys(order):
-        tx = rpc("getTransaction", [ok[i]["signature"], {"encoding": "json", "maxSupportedTransactionVersion": 1}], tries=3)
-        ev, lost = None, lost or not tx
-        for l in ((tx or {}).get("meta") or {}).get("logMessages") or []:
-            if l.startswith("Program data: "):
-                ev = parse_event(base64.b64decode(l[14:]), p) or ev
-        if ev:
-            got.append([ok[i]["blockTime"], ev["D"], ev["px"], ev["fee"]])
-        if len(got) >= n:
-            break
-    return got if got or not lost else None         # None = fallo de red: se reintenta en otra corrida
 
 
 def step_liq(only, workers=24, scan=False):

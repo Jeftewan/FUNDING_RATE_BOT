@@ -19,24 +19,15 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from scripts import yield_study as ys                       # noqa: E402
 from yieldfarm import features as ft                        # noqa: E402
-from yieldfarm import policy as pol                         # noqa: E402
 
 H, HOLD, MIN_TRAIN = 7, 28, 35
 warnings.filterwarnings("ignore")
 
 
-def daily(s, nd):
-    lp = np.log(s["pp"]).reshape(nd, 24)
-    vol = s["fee_h"] / (s["fee"] * s["lp"])
-    return dict(fee=s["fee_d"], vol=vol.reshape(nd, 24).sum(1), D=s["Df"], var=s["var"], ret=np.diff(lp[:, -1], prepend=np.nan), perp_vol=s["pv_d"],
-                fund=s["fund_d"], gap=s["gap_d"], fee_rate=s["fee"], dynamic=s.get("dyn", False),
-                is_tradfi=s["kind"] == "tradfi", is_orca=s["venue"] == "orca")
-
-
 def table(S, nd):
     X, y, T, I = [], [], [], []
     for i, s in enumerate(S):
-        q = daily(s, nd)
+        q = ft.daily(s, nd)
         for d in range(ft.MIN_DAYS, nd):
             v = ft.build(q, d)
             if v is None:
@@ -77,6 +68,18 @@ def _job(a):
     score, start, end = a
     S, sig, _ = ys._CACHE.get("tradfi") or ys._CACHE.setdefault("tradfi", ys.prepare("tradfi"))
     return ys.run(S, sig, ys.BASE, 5000, start, end, 1.0, score)
+
+
+def export():
+    """Modelo en sombra para producción: HistGB con todas las filas cerradas. No decide nada (`reports/yield_predictor_20261231.md`)."""
+    import joblib
+    A, B = ys.prepare("tradfi"), ys.prepare("crypto")
+    X, y, _, _ = table(A[0] + B[0], A[2])
+    ok = ~np.isnan(y)
+    v = "yield_" + time.strftime("%Y%m%d", time.gmtime(ys.T0 + A[2] * 86400))
+    out = Path(__file__).resolve().parent.parent / "models" / "yield_model.joblib"
+    joblib.dump({"model": models()["hgb"]().fit(X[ok], y[ok]), "version": v, "features": ft.FEATURE_NAMES, "rows": int(ok.sum())}, out)
+    print(out.name, v, int(ok.sum()), "filas", out.stat().st_size, "bytes")
 
 
 def main():
@@ -127,4 +130,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    export() if "--export" in sys.argv else main()

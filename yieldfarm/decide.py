@@ -7,7 +7,7 @@ from yieldfarm import policy as pol
 MARGIN, SIGMA, UP24, FUNDING, DENSITY, GAP, MARGIN_ROBUST, MARGIN_3D, MARGIN_7D = range(9)
 
 
-def check(s, g, h, P, equity, rival=1.0, score=None):
+def check(s, g, h, P, equity, rival=1.0, score=None, max_size=None):
     """→ (motivo por el que no se entra | None, estimación | None, tamaño del LP). `s`: {perp, swap, px[h], pp[h], prem[h]}; `g`: fila de la señal."""
     col = MARGIN_ROBUST if P.robust else MARGIN
     if math.isnan(g[MARGIN]):
@@ -15,6 +15,7 @@ def check(s, g, h, P, equity, rival=1.0, score=None):
     if math.isnan(s["px"][h]) or math.isnan(s["pp"][h]):
         return "sin precio reciente", None, 0
     size = equity * P.slot_frac / pol.capital_ratio(pol.leverage(pol.width(g[SIGMA], P), g[UP24], P), P)
+    size = size if max_size is None else min(size, max_size)
     m = score if score is not None else pol.expected_margin(g[col] / rival, P)
     e = None if math.isnan(m) else pol.net_apr(m, g[DENSITY] * rival, g[SIGMA], g[FUNDING], s["swap"], size, g[UP24], P)
     if g[DENSITY] < P.min_density:

@@ -59,7 +59,7 @@ def build(p, vol, liq, perp, t0, nd, swap):
     var = np.where(np.isnan(rd).sum(1) <= 2, np.nansum(rd ** 2, 1), np.nan)
     up = np.full(nh, np.nan)
     up[24:] = pp[24:] / pp[:-24] - 1
-    return dict(p, prem=prem, px=px, pp=pp, fu=fu, fee_h=fee_h, D=D, Df=_ffill(D, 3), var=var, fee_d=fd.sum(1), up_d=np.nanmax(np.where(np.isnan(up), -1, up).reshape(nd, 24), 1),
+    return dict(p, ref=ref, prem=prem, px=px, pp=pp, fu=fu, fee_h=fee_h, D=D, Df=_ffill(D, 3), var=var, fee_d=fd.sum(1), up_d=np.nanmax(np.where(np.isnan(up), -1, up).reshape(nd, 24), 1),
                 fund_d=fu.reshape(nd, 24).sum(1), pv_d=pv.reshape(nd, 24).sum(1), swap=swap, gap_d=_ffill(gap, 24).reshape(nd, 24)[:, -1], wicks=int(bad.sum()))
 
 
