@@ -55,6 +55,7 @@ Ambas cumplen. Evidencia débil: unas 3 semanas, época buena, casi toda la gana
 ## Límites
 - Las reglas nacieron de mirar este periodo y se probaron 12 casos: el 53 % está inflado por esa elección. No es una proyección.
 - Ningún dato nuevo prueba otra época mala. Siguen los límites del primer estudio (costos de una noche festiva, precios por hora, sin congelaciones ni ADL).
+- El 16,9 % de C1 con rival +50 % viene de agosto y septiembre; desde el 28-sep da −1,1 y −2,2 % (`yield_predictor_20261231.md`).
 
 ## Propuesta
 Papel con C1 y R6 en paralelo, mismos pools y misma hora, ≥ 4 semanas y con pre-registro propio. El ejecutor puede construirse apagado; el dinero real espera al papel.

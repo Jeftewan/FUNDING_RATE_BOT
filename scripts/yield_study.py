@@ -162,7 +162,7 @@ def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None, held=None, sco
             val = q["r"].value(x) * q["size"]
             m = pol.expected_margin(sig[i][d, 0] / rival, P) if not math.isnan(sig[i][d, 0]) else 0
             if score_exit and not math.isnan(score[i][d]):
-                m = score[i][d] / rival
+                m = score[i][d]                                  # ya viene diluido por quien llama
             why = pol.exit_reason(x, q["w"], m, P) or ("fast" if sig[i][d, 7] / rival < P.fast_exit else None) or ("rotate" if i in turn else None) or ("weekend" if off else None) or ("end" if h == nh - 1 else None)
             tgt = pol.hedge_target(q["r"].token(x), q["r"].token(0), P) * q["size"]
             if why:

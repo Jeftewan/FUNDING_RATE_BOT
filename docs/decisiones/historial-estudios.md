@@ -2,6 +2,11 @@
 
 Orden: más reciente primero. Cada sección conserva el texto original.
 
+## Yield v3: predictor que anticipa pools (2026-12-31, rama `feat/hub-yield`)
+
+Pre-registro `reports/prereg_yield_v3_predictor.md` → `reports/yield_predictor_20261231.md`. **No pasa → sombra.** HistGB anticipa mejor que el margen de 14 d solo en las 4 semanas reservadas (AUC 0,685 vs
+0,642; antes 0,741 vs 0,783) y en cartera rinde menos que C1. Con rival +50 %, C1 desde el 28-sep da −1,1 y −2,2 %. Repetir con ≥ 8 semanas de registro y variables de causa (resultados, interés abierto, liquidez horaria).
+
 ## Yield v2: reglas de entrada (2026-12-31, rama `feat/hub-yield`)
 
 Pre-registro `reports/prereg_yield_v2_20261231.md` → `reports/yield_rules_20261231.md`.
