@@ -2,6 +2,12 @@
 
 Orden: más reciente primero. Cada sección conserva el texto original.
 
+## Yield: dinero real antes de terminar el papel (2026-12-31)
+
+El pre-registro v2 pedía 4 semanas de papel con C1 y R6 antes de arriesgar dinero. **El usuario decidió activar el ejecutor desde el
+inicio** para medir con montos mínimos (250 USD por posición, 3 posiciones) mientras corren el papel y el registro. El chequeo de las 4
+semanas se mantiene para el 2027-01-28.
+
 ## Yield v3: predictor que anticipa pools (2026-12-31, rama `feat/hub-yield`)
 
 Pre-registro `reports/prereg_yield_v3_predictor.md` → `reports/yield_predictor_20261231.md`. **No pasa → sombra.** HistGB anticipa mejor que el margen de 14 d solo en las 4 semanas reservadas (AUC 0,685 vs
