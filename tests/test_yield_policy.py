@@ -6,7 +6,7 @@ import struct
 import numpy as np
 import pytest
 
-from scripts import yield_dataset as yd
+from yieldfarm import sources as yd
 from yieldfarm.edge import Range, margin
 from yieldfarm import policy as pol
 

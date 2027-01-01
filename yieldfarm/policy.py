@@ -40,6 +40,10 @@ class Policy:
     market_floor: float = 0.0      # R7: mediana mínima del margen de 7 días de los elegibles
 
 
+# Reglas que se operan (`reports/yield_rules_20261231.md`): C1 por su riesgo; R6 la que eligió el pre-registro
+RULES = {"C1": Policy(robust=True, max_swap=.002, max_premium=.001, width_k=1.5), "R6": Policy(width_k=1.5)}
+
+
 def expected_margin(m14: float, p: Policy) -> float:
     return 1 + p.shrink * (m14 - 1)
 

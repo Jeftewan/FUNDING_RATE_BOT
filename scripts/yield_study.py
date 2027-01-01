@@ -21,28 +21,18 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from yieldfarm import policy as pol          # noqa: E402
+from yieldfarm.decide import entries         # noqa: E402
 from yieldfarm.edge import Range             # noqa: E402
+from yieldfarm.series import WARM, _ffill, build, signals      # noqa: E402
 
 OUT = ROOT / "cache" / os.environ.get("YIELD_OUT", "yield")
 DAYS = int(os.environ.get("YIELD_DAYS", "150"))
 HOUR, DAY = 3600, 86400
-WARM = 14
 SWAP = {"METAx": .0028, "QQQx": .0017, "MSFTx": .0013, "GOOGLx": .0011, "ANT": .0005, "NVDAx": .0005, "SPYx": .0005, "TSLAx": .0005,
         "SPCXx": .0005, "TTWO": .0005}
 SWAP_DEF = .0015
 BASE = pol.Policy()
 COST = os.environ.get("YIELD_COST", "prereg")
-
-
-def _ffill(a, limit=None):
-    out, last, age = a.copy(), np.nan, 0
-    for i, v in enumerate(a):
-        if not np.isnan(v):
-            last, age = v, 0
-        else:
-            age += 1
-            out[i] = last if limit is None or age <= limit else np.nan
-    return out
 
 
 def _swap(p):
@@ -54,73 +44,12 @@ def _swap(p):
 
 
 def load_pool(p, t0, nd):
-    """Series horarias y diarias alineadas a `t0` (UTC). None si faltan datos."""
+    """Series del pool desde la caché. None si faltan datos."""
     f = {k: OUT / k / f"{p['id'] if k != 'perp' else p['perp']}.json" for k in ("vol", "liq", "perp")}
     if not all(x.exists() for x in f.values()):
         return None
     vol, liq, perp = (json.loads(f[k].read_text()) for k in ("vol", "liq", "perp"))
-    nh = nd * 24
-    px, v, pp, fu, pv = np.full(nh, np.nan), np.zeros(nh), np.full(nh, np.nan), np.zeros(nh), np.zeros(nh)
-    for t, c, q in vol:
-        i = (t - t0) // HOUR
-        if 0 <= i < nh:
-            px[i], v[i] = c, q
-    for t, c, q in perp["k"]:
-        i = (t - t0) // HOUR
-        if 0 <= i < nh:
-            pp[i], pv[i] = c, q
-    for t, r in perp["funding"]:
-        i = (t - t0) // HOUR
-        if 0 <= i < nh:
-            fu[i] += r
-    pp = _ffill(pp, 6)
-    D, ev = np.full(nd, np.nan), []
-    for d, e in liq.items():
-        i = (int(d) - t0) // DAY
-        if 0 <= i < nd and e:
-            D[i] = np.median([z[1] for z in e])
-            ev += [z[3] / p["fee"] for z in e if z[3]]
-    mult = float(np.clip(np.median(ev), .5, 10)) if p.get("dyn") and ev else 1.0
-    gap = px / pp
-    ref = np.full(nd, np.nan)                                   # multiplicador del token (dividendos), solo con días previos
-    for d in range(nd):
-        g = gap[max(0, d - WARM) * 24:max(24, d * 24)]
-        ref[d] = np.nanmedian(g) if (~np.isnan(g)).any() else np.nan
-    gap = gap / np.repeat(ref, 24) - 1
-    bad = np.abs(gap) > .05                                      # mechas de una operación suelta
-    px[bad] = np.nan
-    gap[bad] = np.nan
-    px = _ffill(px, 72)
-    prem = px / pp / np.repeat(ref, 24) - 1                      # sobreprecio del pool en la hora, frente a la mediana previa
-    fee_h = v * p["fee"] * p["lp"] * mult
-    r = np.diff(np.log(pp), prepend=np.nan)
-    rd, fd = r.reshape(nd, 24), fee_h.reshape(nd, 24)
-    var = np.where(np.isnan(rd).sum(1) <= 2, np.nansum(rd ** 2, 1), np.nan)
-    up = np.full(nh, np.nan)
-    up[24:] = pp[24:] / pp[:-24] - 1
-    return dict(p, prem=prem, px=px, pp=pp, fu=fu, fee_h=fee_h, D=D, Df=_ffill(D, 3), var=var, fee_d=fd.sum(1), up_d=np.nanmax(np.where(np.isnan(up), -1, up).reshape(nd, 24), 1),
-                fund_d=fu.reshape(nd, 24).sum(1), pv_d=pv.reshape(nd, 24).sum(1), swap=_swap(p), gap_d=_ffill(gap, 24).reshape(nd, 24)[:, -1], wicks=int(bad.sum()))
-
-
-def signals(s, nd):
-    """Por día `d`, con datos hasta el cierre de `d−1`: margen 14 d, σ, peor subida 24 h, funding anual, densidad, separación."""
-    out = np.full((nd, 9), np.nan)                              # 6 margen sin picos, 7 margen 3 d, 8 margen 7 d
-    for d in range(WARM, nd):
-        a = slice(d - WARM, d)
-        ok = ~np.isnan(s["Df"][a]) & ~np.isnan(s["var"][a])
-        if ok.sum() < WARM or np.isnan(s["Df"][d - 1]):
-            continue
-        lvr = (s["Df"][a] * s["var"][a] / 2).sum()
-        out[d] = (s["fee_d"][a].sum() / lvr if lvr > 0 else np.nan, math.sqrt(s["var"][a].mean()), s["up_d"][max(0, d - 60):d].max(),
-                  s["fund_d"][a].mean() * 365, s["Df"][d - 1], s["gap_d"][d - 1]) + (np.nan,) * 3
-        if lvr > 0:
-            f = s["fee_d"][a]
-            out[d, 6] = min(f.sum(), np.minimum(f, 2 * np.median(f)).sum()) / lvr
-            for c, k in ((7, 3), (8, 7)):
-                b = slice(d - k, d)
-                q = (s["Df"][b] * s["var"][b] / 2).sum()
-                out[d, c] = s["fee_d"][b].sum() / q if q > 0 else np.nan
-    return out
+    return build(p, vol, liq, perp, t0, nd, _swap(p))
 
 
 def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None, held=None, score_exit=False):
@@ -184,23 +113,8 @@ def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None, held=None, sco
         equity = cash + sum(q["cap"] + _mtm(q) for q in pos.values())
         if len(pos) < P.slots and not off and h < nh - 24 and not (mkt and mkt[d] / rival < P.market_floor):
             busy = {S[i]["perp"] for i in pos}
-            best = []
-            for i, s in enumerate(S):
-                g = sig[i][d]
-                if s["perp"] in busy or cool.get(i, 0) > h or math.isnan(g[0]) or math.isnan(s["px"][h]) or math.isnan(s["pp"][h]):
-                    continue
-                if not pol.eligible(g[4], g[5], P) or s["swap"] > P.max_swap or math.isnan(g[col]) or (P.max_premium < 1 and not s["prem"][h] <= P.max_premium):
-                    continue
-                if g[7] / rival < P.fast_exit:
-                    continue
-                size = equity * P.slot_frac / pol.capital_ratio(pol.leverage(pol.width(g[1], P), g[2], P), P)
-                m = pol.expected_margin(g[col] / rival, P) if score is None else score[i][d]
-                if math.isnan(m):
-                    continue
-                e = pol.net_apr(m, g[4] * rival, g[1], g[3], s["swap"], size, g[2], P)
-                if pol.should_enter(e, P):
-                    best.append((e["net"], i, e, size))
-            for _, i, e, size in sorted(best, key=lambda z: -z[0]):
+            best = entries(S, sig, d, h, P, equity, busy, cool, rival, score)
+            for _, i, e, size in best:
                 if len(pos) >= P.slots or S[i]["perp"] in busy:
                     continue
                 cap = size * pol.capital_ratio(e["lev"], P)
