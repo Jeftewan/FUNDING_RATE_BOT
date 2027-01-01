@@ -182,10 +182,15 @@ if db_enabled:
     job_runner = JobRunner(app, scanner_worker, syncer=account_syncer)
 
 # ── API Routes ────────────────────────────────────────────────
+yield_worker = None
+if db_enabled:
+    from yieldfarm.worker import YieldWorker
+    yield_worker = YieldWorker(app)
+
 from api.routes import init_routes
 init_routes(app, state_manager, scanner_worker, Config,
             defi_manager=defi_manager, db_enabled=db_enabled,
-            job_runner=job_runner, account_syncer=account_syncer)
+            job_runner=job_runner, account_syncer=account_syncer, yield_worker=yield_worker)
 
 log.info(
     f"Bot v10.0 [SaaS]: "

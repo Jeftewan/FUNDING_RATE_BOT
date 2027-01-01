@@ -85,7 +85,7 @@ class Market:
         done = {p for (p,) in db.session.query(YieldSnapshot.pool_id).filter_by(ts=h)}
         perp, n = {}, 0
         for pid, m in self.meta.items():
-            s = self.pool(pid)
+            s = self.pool(pid, 1800)
             if pid in done or not s:
                 continue
             p = m["perp"]
@@ -101,7 +101,7 @@ class Market:
         if h % DAY == so.ANCHOR_HOUR * HOUR:                       # lectura del día, a la misma hora que el estudio
             have = {p for (p,) in db.session.query(YieldDepth.pool_id).filter_by(day=day_of(h))}
             for pid, m in self.meta.items():
-                s = self.pool(pid)
+                s = self.pool(pid, 1800)
                 if s and pid not in have and not m.get("dyn"):        # con comisión variable hace falta leerla de los eventos
                     db.session.add(YieldDepth(pool_id=pid, day=day_of(h), density=so.density(s.liquidity, float(s.sqrt), m), source="live"))
         db.session.commit()

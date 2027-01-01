@@ -103,9 +103,13 @@ class AccountSyncer:
             if not creds:
                 return None
             positions = dbp.load_user_state(uid)["positions"]
+            from yieldfarm.engine import perps_in_use
+            yield_perps = perps_in_use(uid)
         acct = BinanceAccount(creds)
         try:
             snap = acct.snapshot(positions)
+            # Los shorts del módulo Yield son suyos: no se ofrecen para importar como funding
+            snap["importable"] = [p for p in snap.get("importable") or [] if f"{p['symbol'].upper()}USDT" not in yield_perps]
         except Exception as e:
             log.warning(f"binance snapshot user={uid}: {e}")
             with self.app.app_context():

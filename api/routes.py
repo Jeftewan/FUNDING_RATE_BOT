@@ -20,7 +20,7 @@ api = Blueprint("api", __name__)
 
 
 def init_routes(app, state_manager, scanner_worker, config, defi_manager=None, db_enabled=False,
-                job_runner=None, account_syncer=None):
+                job_runner=None, account_syncer=None, yield_worker=None):
     """Register all routes on the Flask app."""
 
     # DB persistence helper (lazy init)
@@ -84,6 +84,12 @@ def init_routes(app, state_manager, scanner_worker, config, defi_manager=None, d
             job_runner.start()
         if account_syncer:
             account_syncer.start()
+        if yield_worker:
+            yield_worker.start()
+
+    if db_enabled:
+        from api.yield_routes import init_yield_routes
+        init_yield_routes(app, auth_required, get_current_user_id, get_db_persist, yield_worker)
 
     @app.route("/health")
     def health():
@@ -898,6 +904,9 @@ def init_routes(app, state_manager, scanner_worker, config, defi_manager=None, d
             opp = _topup_opp(topup, opp)
         if not opp:
             return jsonify({"ok": False, "msg": "Oportunidad no encontrada"})
+        from yieldfarm.engine import perps_in_use
+        if f"{(opp.get('symbol') or '').upper()}USDT" in perps_in_use(uid):
+            return jsonify({"ok": False, "msg": "Yield tiene un short abierto en este símbolo: los dos módulos no pueden compartirlo"})
         mode = opp.get("mode", "spot_perp")
         is_binance_sp = mode == "spot_perp" and opp.get("exchange", "").lower() == "binance"
 

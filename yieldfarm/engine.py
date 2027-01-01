@@ -542,7 +542,7 @@ class Engine:
         if not self.b.real:
             return
         now, c, cap = int(self.clock()), config(self.acc), capital(self.acc)
-        since = (self.acc.state or {}).get("limit_from", 0)     # al reanudar se cuenta desde ahí
+        since = (self.acc.config or {}).get("resumed", 0)       # al reanudar se cuenta desde ahí
         for span, lim, name in ((DAY, c["daily_loss"], "diario"), (7 * DAY, c["weekly_loss"], "semanal")):
             r = YieldEquity.query.filter(YieldEquity.account_id == self.acc.id, YieldEquity.ts >= max(now - span, since)).order_by(YieldEquity.ts).first()
             if r and pnl - r.pnl < -lim * cap:
@@ -575,7 +575,12 @@ class Engine:
             self.state(rate=f["rate"], ctokens=f["ctokens"], funds={**{k: round(f[k], 4) for k in ("usdc", "usdt", "lent", "sol")}, "fut": f["fut"], "at": now})
 
     # ── Ciclo ─────────────────────────────────────────────────────
-    def tick(self):
+    @staticmethod
+    def asked(acc):
+        """El usuario activó o reanudó: se evalúa ya, sin esperar la hora. Lo escribe la API en `config`; `state` es solo del motor."""
+        return acc.status == "on" and (acc.config or {}).get("resumed", 0) > (acc.state or {}).get("looked", 0)
+
+    def tick(self, look=False):
         for pos in self.positions():
             try:
                 {"opening": self.open, "open": self.watch, "closing": self.close}[pos.status](pos)
@@ -586,9 +591,9 @@ class Engine:
                 log.exception(f"yield #{pos.id} {pos.sym}: {e}")
         now, st = int(self.clock()), self.acc.state or {}
         h = now // HOUR
-        if h == st.get("hour") and not st.get("look"):
+        if h == st.get("hour") and not look and not self.asked(self.acc):
             return
-        self.state(hour=h, look=False)
+        self.state(hour=h)
         pnl = self.pnl()
         eq, used = self.equity()
         db.session.merge(YieldEquity(account_id=self.acc.id, ts=h * HOUR, pnl=pnl, equity=eq, used=used))
@@ -601,6 +606,12 @@ class Engine:
         except Exception as e:
             db.session.rollback()
             log.warning(f"yield caja: {e}")
+
+
+def perps_in_use(uid):
+    """Perps de Binance donde Yield tiene (o está montando) un short del usuario."""
+    return {p for (p,) in db.session.query(YieldPosition.perp).join(YieldAccount, YieldAccount.id == YieldPosition.account_id)
+            .filter(YieldAccount.user_id == uid, YieldAccount.kind == "real", YieldPosition.status.in_(LIVE))}
 
 
 def paper_accounts():

@@ -2537,7 +2537,8 @@ def hedge_preflight(client, perp: str, leverage: int, qty: float, price: float):
     if err:
         return err
     try:
-        client.create_order(sym, "market", "sell", amt, None, {**_perp_open_params(client, sym), "test": True})
+        # El punto de prueba se llama directo: en futuros ccxt ignora `test=True` y enviaría una orden REAL
+        client.fapiPrivatePostOrderTest({"symbol": perp, "side": "SELL", "type": "MARKET", "quantity": client.amount_to_precision(sym, amt)})
     except Exception as e:
         return f"Binance no acepta el short de {perp}: {str(e)[:160]}"
     return None
