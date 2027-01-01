@@ -123,7 +123,7 @@ def signals(s, nd):
     return out
 
 
-def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None, held=None):
+def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None, held=None, score_exit=False):
     """Una trayectoria horaria. → (equity por hora desde `start_day`, ganancia sobre el piso por activo, estadísticas)."""
     n0, nh = start_day * 24, nd * 24
     cash, pos, cool = capital, {}, {}
@@ -161,6 +161,8 @@ def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None, held=None):
             q["x"] = x
             val = q["r"].value(x) * q["size"]
             m = pol.expected_margin(sig[i][d, 0] / rival, P) if not math.isnan(sig[i][d, 0]) else 0
+            if score_exit and not math.isnan(score[i][d]):
+                m = score[i][d] / rival
             why = pol.exit_reason(x, q["w"], m, P) or ("fast" if sig[i][d, 7] / rival < P.fast_exit else None) or ("rotate" if i in turn else None) or ("weekend" if off else None) or ("end" if h == nh - 1 else None)
             tgt = pol.hedge_target(q["r"].token(x), q["r"].token(0), P) * q["size"]
             if why:
