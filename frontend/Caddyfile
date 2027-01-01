@@ -1,4 +1,4 @@
-# Servicio "web": sirve la landing (React/Vite compilado) y el dashboard
+# Servicio "web": sirve la landing (landing.html), los legales (React/Vite compilado) y el dashboard
 # (vanilla JS) como estáticos, y hace proxy de /api, /auth y /health al
 # backend Flask por la red privada de Railway (mismo origen → sin CORS, la
 # cookie de sesión de Flask-Login funciona igual que antes).
@@ -28,6 +28,11 @@
 	@revalidate not path /static/landing/assets/* /api/* /auth/* /health
 	header @revalidate Cache-Control "no-cache"
 
+	handle / {
+		rewrite * /landing.html
+		file_server
+	}
+
 	handle /app {
 		rewrite * /app.html
 		file_server
@@ -43,7 +48,7 @@
 		file_server
 	}
 
-	# SPA de la landing: react-router resuelve /terms, /privacy, etc.
+	# SPA anterior: react-router resuelve /terms y /privacy.
 	handle {
 		try_files {path} /index.html
 		file_server

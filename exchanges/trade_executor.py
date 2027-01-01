@@ -2486,3 +2486,145 @@ def reconcile_onchain(creds: dict, exchange: str, symbol: str, prefix: str, sinc
         "msg": msg + (f" ({adjusted})" if adjusted else "")
         + (". Costo del spot estimado: el job no guardó sus swaps" if estimated else ""),
     }
+
+
+# ── Cobertura del módulo Yield (short en perps de Binance) ───────────────────
+# Primitivas pequeñas para `yieldfarm/engine.py`: abrir, ajustar y cerrar el short de un LP, y su stop de
+# respaldo. El motor guarda el clientOrderId antes de llamar, así un corte no duplica la orden.
+def hedge_client(creds: dict):
+    c = _build_client("binance", creds, "swap")
+    _ensure_markets(c)
+    return c
+
+
+def hedge_symbol(perp: str) -> str:
+    """AAPLUSDT → AAPL/USDT:USDT."""
+    return f"{perp[:-4]}/USDT:USDT"
+
+
+def hedge_free_usdt(client):
+    """USDT disponible en futuros; None si no se pudo leer."""
+    try:
+        return float((client.fetch_balance({"type": "swap"}).get("free") or {}).get("USDT") or 0)
+    except Exception as e:
+        log.warning(f"saldo de futuros: {e}")
+        return None
+
+
+def hedge_preflight(client, perp: str, leverage: int, qty: float, price: float):
+    """None si se puede abrir el short, o el motivo. Fija margen aislado y leverage, y prueba la orden sin ejecutarla."""
+    sym = hedge_symbol(perp)
+    if sym not in client.markets or not client.market(sym).get("active", True):
+        return f"{perp} no está en negociación en Binance"
+    err = _ensure_one_way_or_abort(client, sym)
+    if err:
+        return err
+    size = _open_perp_size(client, sym, "short")
+    if size is None:
+        return "no se pudo leer la posición actual en Binance"
+    if size > 0:
+        return f"ya hay un short abierto en {perp}"
+    amt = _norm_amount(client, sym, qty)
+    if not amt or not _min_ok(client, sym, amt, price):
+        return f"el short de {perp} quedaría bajo el mínimo de Binance"
+    free = hedge_free_usdt(client)
+    need = amt * price / leverage * 1.2
+    if free is None:
+        return "no se pudo leer el saldo de futuros"
+    if free < need:
+        return f"faltan {need - free:.0f} USDT en futuros para la garantía"
+    err = _ensure_margin_and_leverage(client, sym, leverage, "short")
+    if err:
+        return err
+    try:
+        # El punto de prueba se llama directo: en futuros ccxt ignora `test=True` y enviaría una orden REAL
+        client.fapiPrivatePostOrderTest({"symbol": perp, "side": "SELL", "type": "MARKET", "quantity": client.amount_to_precision(sym, amt)})
+    except Exception as e:
+        return f"Binance no acepta el short de {perp}: {str(e)[:160]}"
+    return None
+
+
+def hedge_short(client, perp: str):
+    """Short abierto en unidades del activo; None si no se pudo leer (nunca tratarlo como 0)."""
+    return _open_perp_size(client, hedge_symbol(perp), "short")
+
+
+def hedge_amount(client, perp: str, qty: float, price: float) -> float:
+    """Cantidad a la precisión de Binance; 0 si no llega al mínimo de una orden."""
+    sym = hedge_symbol(perp)
+    amt = _norm_amount(client, sym, qty)
+    return amt if amt and _min_ok(client, sym, amt, price) else 0.0
+
+
+def hedge_order(client, perp: str, side: str, qty: float, coid: str) -> dict:
+    """Orden a mercado: `sell` abre o agranda el short, `buy` lo reduce (reduceOnly). → {id, qty, avg, fee}. Lanza si no se ejecutó."""
+    sym = hedge_symbol(perp)
+    amt = _norm_amount(client, sym, qty)
+    if not amt:
+        raise ExecError(f"cantidad inválida para {perp}")
+    params = _perp_open_params(client, sym) if side == "sell" else _perp_close_params(client, sym)
+    o = _create_idempotent(client, sym, "market", side, amt, None, _with_coid(params, coid))
+    return hedge_fill(client, perp, o["id"])
+
+
+def hedge_fill(client, perp: str, order_id: str) -> dict:
+    sym = hedge_symbol(perp)
+    _, last = _poll_fill(client, order_id, sym, 20)
+    last = last or _final_order(client, order_id, sym) or {}
+    qty = float(last.get("filled") or 0)
+    if qty <= 0:
+        raise ExecError(f"la orden {order_id} de {perp} no se ejecutó ({last.get('status')})")
+    f = order_fills(client, sym, order_id) or {}
+    return {"id": order_id, "qty": qty, "avg": float(last.get("average") or 0), "fee": float(f.get("fee_usd") or 0)}
+
+
+def hedge_find(client, perp: str, coid: str):
+    """Ejecución de una orden por el id guardado antes de enviarla: {id, qty, avg, fee}, o None si nunca entró o no llenó.
+    Lanza si Binance no responde: «no existe» y «no se sabe» son distintos."""
+    import ccxt
+    try:
+        o = client.fetch_order(None, hedge_symbol(perp), {"origClientOrderId": coid})
+    except ccxt.OrderNotFound:
+        return None
+    except Exception as e:
+        if "not exist" in str(e).lower():
+            return None
+        raise
+    return hedge_fill(client, perp, o["id"]) if float(o.get("filled") or 0) > 0 or o.get("status") == "open" else None
+
+
+def hedge_state(client, perp: str):
+    """{qty, liq} del short abierto; qty 0 si no hay. None si no se pudo leer."""
+    sym = hedge_symbol(perp)
+    try:
+        for p in client.fetch_positions([sym]):
+            q = abs(float(p.get("contracts") or 0)) * float(p.get("contractSize") or 1)
+            if q and p.get("side") == "short":
+                return {"qty": q, "liq": float(p.get("liquidationPrice") or 0)}
+        return {"qty": 0.0, "liq": 0.0}
+    except Exception as e:
+        log.warning(f"posición {perp}: {e}")
+        return None
+
+
+def hedge_stop(client, perp: str, price: float, coid: str) -> dict:
+    """Stop de respaldo en el borde superior: cierra todo el short aunque el bot esté caído."""
+    sym = hedge_symbol(perp)
+    px = float(client.price_to_precision(sym, price))
+    o = client.create_order(sym, "STOP_MARKET", "buy", None, None, _with_coid({"closePosition": True, "workingType": "MARK_PRICE", "triggerPrice": px}, coid))
+    return {"id": o["id"], "price": px}
+
+
+def hedge_stop_clear(client, perp: str) -> bool:
+    """Quita los stops del símbolo (la cobertura no comparte símbolo con otras estrategias). True si no queda ninguno vivo."""
+    try:
+        client.cancel_all_orders(hedge_symbol(perp), {"trigger": True})
+        return True
+    except Exception as e:
+        log.warning(f"cancelar stops {perp}: {e}")
+        return False
+
+
+def hedge_buyback(client, perp: str, qty: float, since_ms: int) -> dict:
+    """Recompras del short que no hizo el motor (stop, liquidación, ADL): {qty, avg, fee}."""
+    return external_perp_buyback(client, hedge_symbol(perp), qty, since_ms=since_ms)

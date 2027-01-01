@@ -2,6 +2,44 @@
 
 Orden: más reciente primero. Cada sección conserva el texto original.
 
+## Yield: ancho y colocación del rango (2027-01-01, rama `feat/hub-yield`)
+
+Pre-registro `reports/prereg_yield_range_20270101.md` → `reports/yield_range_20270101.md`. **Nada pasa; C1 sigue con 1,5 · σ14 · √7.**
+- Soportes y resistencias (máximos y mínimos locales, zonas de volumen, extremos de 20 sesiones): duración dentro del rango −0,9 a +2,2 % contra
+  bordes barajados, hacía falta +10 %. 41 activos.
+- 1,0: +7,4 puntos pareados y 67,2 % en cartera, pero tramo malo 1,2 % contra 4,5 % y su vecino 1,25 pierde (46,7 contra 53,3). Único candidato a papel.
+- De 1,75 a 3,0 rinde menos sin proteger más. Ancho por costo y margen = 1,0 en el 98,7 % de los casos. σ de 5 días y esperar en el borde no ayudan.
+
+## Yield: dinero real antes de terminar el papel (2026-12-31)
+
+El pre-registro v2 pedía 4 semanas de papel con C1 y R6 antes de arriesgar dinero. **El usuario decidió activar el ejecutor desde el
+inicio** para medir con montos mínimos (250 USD por posición, 3 posiciones) mientras corren el papel y el registro. El chequeo de las 4
+semanas se mantiene para el 2027-01-28.
+
+## Yield v3: predictor que anticipa pools (2026-12-31, rama `feat/hub-yield`)
+
+Pre-registro `reports/prereg_yield_v3_predictor.md` → `reports/yield_predictor_20261231.md`. **No pasa → sombra.** HistGB anticipa mejor que el margen de 14 d solo en las 4 semanas reservadas (AUC 0,685 vs
+0,642; antes 0,741 vs 0,783) y en cartera rinde menos que C1. Con rival +50 %, C1 desde el 28-sep da −1,1 y −2,2 %. Repetir con ≥ 8 semanas de registro y variables de causa (resultados, interés abierto, liquidez horaria).
+
+## Yield v2: reglas de entrada (2026-12-31, rama `feat/hub-yield`)
+
+Pre-registro `reports/prereg_yield_v2_20261231.md` → `reports/yield_rules_20261231.md`.
+
+- **Causa del apagón:** la regla entraba en el pico de comisiones (margen 3,2 antes, ~2 después); además bajó toda la clase y subieron las fricciones.
+- **C1** (sin picos, costo ≤ 0,2 %, sin sobreprecio frente al perp, ancho 1,5): tramo malo −16,2 → 4,5 %, rival +50 % 2,9 → 16,9 %, caída −1,3 %. El pre-registro eligió R6 (solo ancho).
+- **Descartado:** rotar al mejor pool, salir por margen de 3 días, freno de mercado.
+- R6 y C1 aprueban el examen de 27 días (2–3 operaciones, débil). Habilita papel con ambas; dinero real solo tras ≥ 4 semanas.
+
+## Yield: LP cubierto en acciones tokenizadas y selector (2026-12-31, rama `feat/hub-yield`)
+
+Pre-registro `reports/prereg_yield_20261231.md` → `reports/yield_study_20261231.md`. 137 pools de Raydium y Orca, 150 días, liquidez real por RPC.
+
+- **No pasa.** Base 51,6 % anual con costos supuestos y 43,3 % con los medidos, pero 1,3 % con 50 % más de liquidez rival (piso 4,5 %).
+- **Se apagó:** +103 %, +51 % y −18,5 % anualizado por tramos de 45 días; margen mediano de los pools 1,49 → 1,06.
+- **Selector** (ridge, HistGB): error 3–4 % menor que la regla en las 4 semanas reservadas y mayor en la validación hacia adelante → no pasa.
+- **Hipótesis para datos nuevos:** ancho 1,5σ y tokens con costo ≤ 0,2 % por lado. Cripto nunca entra.
+- **Lección de método:** una lectura diaria de liquidez infla el resultado (59,7 → 51,6 %); un costo supuesto de 0,15 % ocultaba costos de hasta 1,65 %.
+
 ## Zona favorable en entrada, salida y SL (2026-12-29, mismo PR)
 
 Pre-registro `reports/prereg_zona_20261229.md` → `reports/zone_study_20261229.md`. Decisión del usuario: que todas las entradas y salidas

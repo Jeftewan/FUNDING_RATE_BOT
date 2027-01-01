@@ -20,7 +20,7 @@ api = Blueprint("api", __name__)
 
 
 def init_routes(app, state_manager, scanner_worker, config, defi_manager=None, db_enabled=False,
-                job_runner=None, account_syncer=None):
+                job_runner=None, account_syncer=None, yield_worker=None):
     """Register all routes on the Flask app."""
 
     # DB persistence helper (lazy init)
@@ -84,6 +84,12 @@ def init_routes(app, state_manager, scanner_worker, config, defi_manager=None, d
             job_runner.start()
         if account_syncer:
             account_syncer.start()
+        if yield_worker:
+            yield_worker.start()
+
+    if db_enabled:
+        from api.yield_routes import init_yield_routes
+        init_yield_routes(app, auth_required, get_current_user_id, get_db_persist, yield_worker)
 
     @app.route("/health")
     def health():
@@ -210,6 +216,17 @@ def init_routes(app, state_manager, scanner_worker, config, defi_manager=None, d
         applied client-side from the unified Filtros panel; this endpoint
         returns the full list so the panel is the single source of truth.
         """
+        # Tendencia del score: se consulta fuera del candado para no frenar al escáner
+        trends = {}
+        if db_enabled:
+            with state_manager.lock:
+                pairs = [(o.get("symbol", ""), o.get("exchange", o.get("short_exchange", "")))
+                         for o in state_manager.state.get("opportunities", [])]
+            try:
+                trends = get_db_persist().get_score_trends_batch(pairs)
+            except Exception as e:
+                log.warning("Tendencia del score no disponible: %s", e)
+
         with state_manager.lock:
             s = state_manager.state
             now = time.time()
@@ -223,24 +240,12 @@ def init_routes(app, state_manager, scanner_worker, config, defi_manager=None, d
                     o["mins_to_next"] = max(0, (nts / 1000 - now) / 60)
                 filtered.append(o)
 
-            # Enrich with score trends if DB is available
-            if db_enabled and filtered:
-                try:
-                    pairs = [
-                        (o.get("symbol", ""),
-                         o.get("exchange", o.get("short_exchange", "")))
-                        for o in filtered
-                    ]
-                    trends = db_persistence.get_score_trends_batch(pairs)
-                    for o in filtered:
-                        key = f"{o.get('symbol', '')}_{o.get('exchange', o.get('short_exchange', ''))}"
-                        trend_data = trends.get(key)
-                        if trend_data:
-                            o["score_trend"] = trend_data["trend"]
-                            o["score_avg"] = trend_data["avg_score"]
-                            o["score_delta"] = trend_data["delta"]
-                except Exception:
-                    pass  # Non-critical: don't break opportunity listing
+            for o in filtered:
+                trend_data = trends.get(f"{o.get('symbol', '')}_{o.get('exchange', o.get('short_exchange', ''))}")
+                if trend_data:
+                    o["score_trend"] = trend_data["trend"]
+                    o["score_avg"] = trend_data["avg_score"]
+                    o["score_delta"] = trend_data["delta"]
 
             return jsonify({
                 "opportunities": filtered,
@@ -898,6 +903,9 @@ def init_routes(app, state_manager, scanner_worker, config, defi_manager=None, d
             opp = _topup_opp(topup, opp)
         if not opp:
             return jsonify({"ok": False, "msg": "Oportunidad no encontrada"})
+        from yieldfarm.engine import perps_in_use
+        if f"{(opp.get('symbol') or '').upper()}USDT" in perps_in_use(uid):
+            return jsonify({"ok": False, "msg": "Yield tiene un short abierto en este símbolo: los dos módulos no pueden compartirlo"})
         mode = opp.get("mode", "spot_perp")
         is_binance_sp = mode == "spot_perp" and opp.get("exchange", "").lower() == "binance"
 
@@ -1799,12 +1807,13 @@ def init_routes(app, state_manager, scanner_worker, config, defi_manager=None, d
 
     # ── Score History ──────────────────────────────────────────
     @app.route("/api/score_history/<symbol>/<exchange>")
+    @auth_required
     def api_score_history(symbol, exchange):
         """Get score evolution for a symbol+exchange pair."""
         if not db_enabled:
             return jsonify({"error": "DB not enabled"}), 400
         try:
-            trend = db_persistence.get_score_trend(symbol, exchange)
+            trend = get_db_persist().get_score_trend(symbol, exchange)
             return jsonify(trend)
         except Exception as e:
             return jsonify({"scores": [], "trend": "new", "error": str(e)})

@@ -1,11 +1,11 @@
-# CLAUDE.md — Funding Rate Arbitrage Bot (basyo)
+# CLAUDE.md — Basyo: hub de inversión (Funding + Yield)
 
-Estado al **2026-12-28** (ramas `feat/profitability-20261213` y `feat/profit-v2-20261213`: brecha backtest → real,
+Estado al **2026-12-31** (ramas `feat/profitability-20261213` y `feat/profit-v2-20261213`: brecha backtest → real,
 motor v2 con ADL, consenso, monto, mercado bajista y extremos). El detalle de cada estudio y del sistema vive en `docs/` (mapa al final); este archivo
 solo guarda lo que hace falta en cada sesión.
 
 ## Negocio en una línea
-Funding carry delta-neutral en **Binance spot_perp**: long spot + short perp. El edge está en **tokens solo-Alpha**
+Hub con dos módulos. **Yield** (2026-12-31): LP en Solana cubierto con short, automático (sección propia abajo). **Funding**: carry delta-neutral en **Binance spot_perp**: long spot + short perp. El edge está en **tokens solo-Alpha**
 (spot on-chain en BSC vía wallet dedicada, perp en Binance). Ejecución semi-automática (botón) con jobs en background,
 seguros SL/venta límite Kyber, rebalanceo spot→margen. Usuarios = inversores (capital propio, keys propias).
 
@@ -51,6 +51,14 @@ seguros SL/venta límite Kyber, rebalanceo spot→margen. Usuarios = inversores 
 - Capacidad medida: ~1 170 USD por cupo Alpha con impacto ≤ 0.5 %. Solo con Alpha: 1.08 %/mes a ≤ 10 k y 0.21 a ≥ 100 k.
 - Datos: `scripts/refresh_data.py [--check]`. Estudios y modelo con **Python 3.12** (el 3.14 del PATH no tiene los pins).
 
+## Yield (2026-12-31, `docs/arquitectura/yield.md`)
+- Regla C1 con dinero real y en papel, R6 en papel, predictor en sombra. **Activo sin esperar las 4 semanas de papel, por decisión
+  del usuario**: 250 USD por posición, 3 posiciones; −2 % diario o −4 % semanal cierra todo.
+- La versión base no pasó la puerta; C1 salió de ajustes posteriores (53 % anual en el estudio, 17 % con rivales): tratar como hipótesis.
+- No pasan: predictor de pools como selector (v3), cripto grande, solo vigilante sin short.
+- Rango 1,5 · σ14 · √7 confirmado (2027-01-01, `yield_range_20270101.md`). No pasan: soportes y resistencias, 1,0–1,25 (más renta, peor tramo malo),
+  1,75–3,0, ancho por costo y margen, σ de 5 días, esperar en el borde.
+
 ## Stack
 | Capa | Tecnología |
 |------|-----------|
@@ -61,7 +69,8 @@ seguros SL/venta límite Kyber, rebalanceo spot→margen. Usuarios = inversores 
 | ML | scikit-learn **==1.9.0**, numpy==2.4.6, joblib==1.5.3 — **idénticos** en `requirements.txt` y `requirements-dev.txt` |
 | IA | Gemini 3.1 Flash-Lite, solo explica veredictos deterministas |
 | Notificaciones | Telegram Bot API por usuario (credenciales cifradas Fernet) |
-| Frontend | Caddy (`frontend/`), dashboard vanilla JS (`frontend/site/static/app.js`, **sin React**); landing = bundle Vite compilado |
+| Frontend | Caddy (`frontend/`), vanilla JS sin React: `hub.js` (marco), `app.js` (Funding), `yield.js`; portada `landing.html`; legales = bundle Vite. Valores visuales solo en `tokens.css` (`DESIGN.md`) |
+| Solana | `yieldfarm/` con `solders==0.29.0`, sin SDK ni Node |
 
 ## Reglas duras (romperlas ya costó dinero o caídas)
 - **Paridad de features**: `analysis/ml_features.py` es la única fuente del vector (train e inferencia).
@@ -114,6 +123,7 @@ primer pago ≤ 0) y basis por tramo al vender o comprar (2026-12-29). Detalle y
 - Consenso en vivo: adelantado al 2026-12-28 (tramo 8–9 cumple 12 %, un solo mes); repetir con el chequeo del modelo.
 - **2027-01-15** o ≥ 20 ejecuciones instrumentadas: regla de espera de entrada/salida y `FIRE_BASIS_MARGIN`
   (`ops_review --fetch db` + `execution_decomp.py`). ≥ 10 tramos con ρ medido → pausa entre tramos.
+- **2027-01-28** (4 semanas de papel de Yield): peor semana ≥ −2 %, supera a Kamino, comisiones a ±30 % de lo previsto, C1 contra R6.
 - 4 semanas después de activar `MARGIN_RECORD`: % de señales del carry inverso con ≥ 1 000 USD prestables (gate 80 %).
 
 ## Comandos
@@ -134,6 +144,7 @@ railway ... -p 7dc7767e-983c-45a6-afc0-be5210dee632 -e production -s <servicio>
 |---|---|
 | Historial de estudios y decisiones (cifras, reportes, causas) | `docs/decisiones/historial-estudios.md` |
 | Ejecución, seguros, PnL neto, sync Binance, BSC, lecciones AGT/JCT/AIN/BULLA | `docs/arquitectura/ejecucion.md` |
+| Yield: piezas, operación, variables, qué se comprobó | `docs/arquitectura/yield.md` |
 | Scoring v11, modelo ML, loop de re-entreno, optimizer | `docs/arquitectura/scoring-ml.md` |
 | Estructura, tablas, scanner, Telegram, config, env vars, rutas, Railway, pendientes | `docs/arquitectura/sistema.md` |
 | Pautas de código completas | `docs/pautas-codigo.md` |

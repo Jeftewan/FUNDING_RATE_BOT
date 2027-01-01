@@ -1,0 +1,52 @@
+/* Valores visuales de Basyo. Reglas en /DESIGN.md. Ningún color ni fuente se escribe fuera de aquí. */
+@import url('https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=Spline+Sans+Mono:wght@400;500;600&display=swap');
+
+:root {
+  color-scheme: light;
+  --bg: #f2f5f7; --surface: #ffffff; --surface-2: #f6f8fa; --surface-3: #e9eef2;
+  --line: #dce3e9; --line-strong: #b7c3ce;
+  --ink: #131b24; --ink-2: #4a5866; --ink-3: #5f6d7b;
+  --brand: #0a7548; --brand-ink: #ffffff; --brand-soft: #e0f3ea;
+  --good: #0a7548; --good-soft: #e0f3ea;
+  --bad: #b3261e; --bad-soft: #fbe9e7;
+  --warn: #8a5200; --warn-soft: #fdf1dc;
+  --info: #1a62b5; --info-soft: #e5effb;
+  --s-funding: #257de0; --s-yield: #f47230; --s-paper: #5f6d7b;
+  --shadow: 0 12px 32px rgb(19 27 36 / .16);
+  --scrim: rgb(19 27 36 / .5);
+
+  --font-ui: 'Schibsted Grotesk', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font: 'Spline Sans Mono', ui-monospace, 'SF Mono', Consolas, monospace;
+  --fs-xs: 12px; --fs-sm: 13px; --fs-md: 15px; --fs-lg: 18px; --fs-xl: 24px; --fs-hero: 40px;
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px; --sp-7: 48px;
+  --r-1: 6px; --r-2: 10px; --r-3: 14px;
+  --t-fast: 120ms; --t-mid: 200ms;
+  --side: 224px;
+
+  /* Nombres anteriores, usados por style.css y app.js */
+  --bg-primary: var(--bg); --bg-card: var(--surface); --bg-card-solid: var(--surface); --bg-input: var(--surface-2);
+  --border: var(--line); --border-solid: var(--line); --border-hover: var(--line-strong);
+  --text-primary: var(--ink); --text-secondary: var(--ink-2); --text-muted: var(--ink-3); --text-white: var(--ink);
+  --green: var(--good); --green-bg: var(--good-soft); --blue: var(--info); --blue-bg: var(--info-soft);
+  --orange: var(--warn); --orange-bg: var(--warn-soft); --red: var(--bad); --red-bg: var(--bad-soft);
+  --purple: #6a4ce2; --purple-bg: #eeeafc; --cyan: #0b6f85;
+  --radius: var(--r-3); --radius-sm: var(--r-2); --nav-height: 60px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f151c; --surface: #171f28; --surface-2: #1d2731; --surface-3: #283440;
+  --line: #2b3743; --line-strong: #4a5a69;
+  --ink: #e9eef3; --ink-2: #aebbc7; --ink-3: #8f9dab;
+  --brand: #3ccf8e; --brand-ink: #06281a; --brand-soft: #15372b;
+  --good: #4bd398; --good-soft: #15372b;
+  --bad: #ff8a80; --bad-soft: #422022;
+  --warn: #f0b04e; --warn-soft: #3b2c14;
+  --info: #7db4f5; --info-soft: #172f4a;
+  --s-funding: #338ced; --s-yield: #e76624; --s-paper: #8f9dab;
+  --shadow: 0 16px 40px rgb(0 0 0 / .5);
+  --scrim: rgb(4 8 12 / .66);
+  --purple: #9887ef; --purple-bg: #262044; --cyan: #58c5da;
+}
+
+@media (prefers-reduced-motion: reduce) { :root { --t-fast: 0ms; --t-mid: 0ms; } }

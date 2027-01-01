@@ -56,7 +56,8 @@ frontend/               # Servicio Railway "web" (rootDirectory=/frontend)
   Caddyfile             # Estáticos + proxy /api /auth /health → $BACKEND_URL
   Dockerfile            # caddy:2.10-alpine
   site/
-    index.html          # Landing pública (ruta /, /terms, /privacy) — dist/index.html de basyo
+    landing.html        # Portada (ruta /): landing.css, landing.js
+    index.html          # Solo /terms y /privacy — dist/index.html de basyo
     app.html            # Dashboard (ruta /app). HTML estático: email y gate de login vía GET /auth/me en app.js
     static/
       app.js            # SPA frontend
@@ -339,7 +340,7 @@ El proceso corre indefinidamente — varias estructuras in-memory fueron acotada
 
 | URL | Auth | Template / handler |
 |-----|------|--------------------|
-| `GET /` | Pública | **web (Caddy)** → `frontend/site/index.html` (landing + modal login/registro) |
+| `GET /` | Pública | **web (Caddy)** → `frontend/site/landing.html` (portada + acceso) |
 | `GET /app` | Pública (gate en cliente) | **web (Caddy)** → `frontend/site/app.html`; `app.js:loadMe()` llama `/auth/me` y si 401 → `/?login=1` |
 | `GET /terms`, `/privacy`, `/<otra-ruta-SPA>` | Pública | **web (Caddy)** `try_files {path} /index.html` — react-router monta la página en cliente |
 | `POST /auth/login` | Pública | JSON `{ok, msg}` — Flask-Login cookie |
@@ -369,26 +370,11 @@ El registro en `/auth/register` exige `terms_accepted: true` en el body o devuel
 
 Para editar los textos legales: modificar `src/pages/TermsOfService.tsx` y `src/pages/PrivacyPolicy.tsx` en basyo, recompilar.
 
-### Cómo editar la landing
+### Cómo editar la portada
 
-El `frontend/site/index.html` es un shell de 28 líneas — solo meta tags y el `<div id="root">`. El contenido visible está en el bundle JS (`frontend/site/static/landing/assets/index-*.js`).
-
-**Cambios editables directamente:**
-- Meta tags SEO (título, description, og:image) → `frontend/site/index.html`
-- Favicon → reemplazar `frontend/site/static/landing/favicon.png`
-
-**Cambios de contenido (textos, secciones, colores, CTAs)** requieren recompilar el source React:
-1. El source está en `/home/user/basyo` (clonado en el sandbox, rama `claude/integrate-landing-auth`).
-2. Editar los `.tsx` correspondientes.
-3. `cd /home/user/basyo && npm run build`
-4. Copiar output:
-   - `dist/index.html` → `frontend/site/index.html`
-   - `dist/assets/*` → `frontend/site/static/landing/assets/`
-5. Commit + push en `funding_rate_bot` → Railway redeploya `web` (y el bot).
-
-El repo [`Jeftewan/basyo`](https://github.com/Jeftewan/basyo) en GitHub está **deprecado** — ya no se usa para deploy. El source de referencia vive en el sandbox.
-
----
+Editar `frontend/site/landing.html`, `static/landing.css` y `static/landing.js`; colores y letras en `static/tokens.css` (`DESIGN.md`). No hay compilación.
+El panel (`/app`) usa `hub.js` para el marco y las rutas `#módulo/sección`. `/terms` y `/privacy` siguen en el bundle React (`index.html` +
+`static/landing/assets/`), que no se edita a mano.
 
 ## Despliegue Railway (proyecto `practical-magic`)
 
