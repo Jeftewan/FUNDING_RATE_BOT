@@ -10,99 +10,22 @@ Salida: `cache/yield/` (pools.json, vol/, perp/, anchors.json, liq/).
 import argparse
 import base64
 import collections
-import hashlib
 import json
 import os
-import math
-import struct
+import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from yieldfarm.sources import (ANCHOR_HOUR, DAY, FAPI, GECKO, GECKO_RATE, HOUR, http, list_pools, parse_event, rpc)      # noqa: E402
+
 OUT = ROOT / "cache" / os.environ.get("YIELD_OUT", "yield")          # otra carpeta = otro periodo
-RPC = "https://api.mainnet-beta.solana.com"
-FAPI = "https://fapi.binance.com"
-GECKO = "https://api.geckoterminal.com/api/v2/networks/solana/pools"
-RAY = "https://api-v3.raydium.io"
-ORCA = "https://api.orca.so/v2/solana"
-HOUR, DAY = 3600, 86400
 DAYS = int(os.environ.get("YIELD_DAYS", "150"))
-GECKO_RATE = 0.16               # medido: unas 10 llamadas por minuto
-ANCHOR_HOUR = 21                 # UTC: cierre de la sesión de EE. UU., cuando se concentra el volumen
-STABLE = {"USDC", "USDT", "USDG", "USD1", "PYUSD"}
-CRYPTO = {"SOL": "SOLUSDT", "WSOL": "SOLUSDT", "CBBTC": "BTCUSDT", "WBTC": "BTCUSDT", "WETH": "ETHUSDT",
-          "ETH": "ETHUSDT", "ZEC": "ZECUSDT", "HYPE": "HYPEUSDT"}
 SCAN, READ_D = 6, 100_000   # días entre lecturas del barrido; USD de densidad para leer a diario
 MIN_VOL_14D = 50_000             # USD/día en la mejor ventana de 14 días: por debajo no pudo ser elegible
-B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-SWAP_RAY = hashlib.sha256(b"event:SwapEvent").digest()[:8]
-SWAP_ORCA = hashlib.sha256(b"event:Traded").digest()[:8]
-
-
-class Limiter:
-    """Llamadas por segundo por clave (método RPC o dominio)."""
-
-    def __init__(self):
-        self.next, self.lock = collections.defaultdict(float), threading.Lock()
-
-    def wait(self, key, per_s):
-        with self.lock:
-            t = max(time.time(), self.next[key])
-            self.next[key] = t + 1 / per_s
-        time.sleep(max(0, t - time.time()))
-
-    def pause(self, key, s):
-        """Un 429 frena todo el método, no solo el hilo que lo recibió."""
-        with self.lock:
-            self.next[key] = max(self.next[key], time.time() + s)
-
-
-RPC_RATE = {"getBlock": 0.45}    # por segundo; el RPC declara 6 por ventana de 10 s (10 en los demás métodos usados)
-LIM = Limiter()
-
-
-def http(url, body=None, key=None, per_s=5.0, tries=5, timeout=40):
-    err = None
-    for i in range(tries):
-        LIM.wait(key or url.split("/")[2], per_s)
-        try:
-            req = urllib.request.Request(url, data=json.dumps(body).encode() if body else None,
-                                         headers={"User-Agent": "Mozilla/5.0", "Content-Type": "application/json"})
-            return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
-        except urllib.error.HTTPError as e:
-            err = e
-            if e.code in (400, 404):
-                return None
-            if e.code == 429:
-                LIM.pause(key or url.split("/")[2], 11)
-                continue
-        except Exception as e:
-            err = e
-        time.sleep(min(30, 2 ** i))
-    print(f"  fallo {url[:90]}: {err}", flush=True)
-    return None
-
-
-def rpc(method, params, tries=5):
-    for i in range(tries):
-        r = http(RPC, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, key=method, per_s=RPC_RATE.get(method, 0.85))
-        if r and "result" in r:
-            return r["result"]
-        if r and (r.get("error") or {}).get("code") in (-32007, -32009, -32004):   # slot sin bloque
-            return None
-        time.sleep(1.5 * (i + 1))
-    return None
-
-
-def b58d(s):
-    n = 0
-    for c in s:
-        n = n * 58 + B58.index(c)
-    return n.to_bytes(32, "big")
 
 
 def save(p: Path, obj):
@@ -116,114 +39,12 @@ def load(p: Path, default=None):
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else default
 
 
-# ── Decodificación ────────────────────────────────────────────────
-def density(L, rp, pool):
-    """USD por unidad de log-precio que cruza el precio: `L·√P/2` en la moneda estable."""
-    return (L * rp / 2 if pool["quote_b"] else L / rp / 2) / 10 ** (pool["dec_b"] if pool["quote_b"] else pool["dec_a"])
-
-
-def parse_event(data: bytes, pool: dict):
-    """→ dict(D, px, fee_rate) o None. `px` = USD por token (unidades crudas, sin multiplicador)."""
-    raw = b58d(pool["id"])
-    if data[:8] == SWAP_RAY and data[8:40] == raw and len(data) >= 205:
-        a0, a1 = struct.unpack("<Q", data[136:144])[0], struct.unpack("<Q", data[152:160])[0]
-        zero_for_one = data[168] == 1
-        rp = int.from_bytes(data[169:185], "little") / 2 ** 64
-        L = int.from_bytes(data[185:201], "little")
-        fee = None
-        if len(data) >= 221:
-            f0, f1 = struct.unpack("<2Q", data[205:221])
-            fee = (f0 / a0 if zero_for_one and a0 else f1 / a1 if not zero_for_one and a1 else None)
-    elif data[:8] == SWAP_ORCA and data[8:40] == raw and len(data) >= 121:
-        a_to_b = data[40] == 1
-        p0, p1 = (int.from_bytes(data[i:i + 16], "little") / 2 ** 64 for i in (41, 57))
-        inp, out, _, _, lp, proto = struct.unpack("<6Q", data[73:121])
-        dq = abs(p1 - p0) if a_to_b else abs(1 / p0 - 1 / p1) if p0 and p1 else 0
-        if not dq or not out:
-            return None
-        L, rp, fee = out / dq, p1, (lp + proto) / inp if inp else None
-    else:
-        return None
-    if not L or not rp:
-        return None
-    p = rp * rp * 10 ** (pool["dec_a"] - pool["dec_b"])
-    return {"D": density(L, rp, pool), "px": p if pool["quote_b"] else 1 / p, "fee": fee}
-
-
-# ── Pasos ─────────────────────────────────────────────────────────
-def perps():
-    info = http(FAPI + "/fapi/v1/exchangeInfo")
-    px = {x["symbol"]: float(x["markPrice"]) for x in http(FAPI + "/fapi/v1/premiumIndex")}
-    return {s["symbol"]: px.get(s["symbol"], 0) for s in info["symbols"] if s.get("contractType") == "TRADIFI_PERPETUAL"}
-
-
-def match_perp(sym, price, tradfi):
-    s = (sym or "").upper()
-    for c in (s, s[:-1] if s.endswith("X") else s, {"XAUT": "XAU", "XAUT0": "XAU", "PAXG": "XAU"}.get(s, s)):
-        q = tradfi.get(c + "USDT")
-        if q and price and abs(price / q - 1) < 0.05:
-            return c + "USDT"
-    return None
-
-
 def step_pools(_):
-    tradfi, mints, cand = perps(), {}, {}
-
-    def add(venue, x, a, b, dec_a, dec_b, price, fee, lp, tvl, dyn):
-        qa, qb = a["symbol"].upper() in STABLE, b["symbol"].upper() in STABLE
-        if qa == qb or not price:
-            return
-        tok, px = (a, price) if qb else (b, 1 / price)
-        perp = CRYPTO.get(tok["symbol"].upper()) or mints.get(tok["address"]) or match_perp(tok["symbol"], px, tradfi)
-        if not perp:
-            return
-        kind = "crypto" if tok["symbol"].upper() in CRYPTO else "tradfi"
-        if kind == "tradfi":
-            mints[tok["address"]] = perp
-        cand[x] = dict(id=x, venue=venue, sym=tok["symbol"], mint=tok["address"], name=tok.get("name"), perp=perp, kind=kind,
-                       quote_b=qb, dec_a=dec_a, dec_b=dec_b, fee=fee, lp=lp, tvl=tvl, dyn=bool(dyn))
-
-    def add_ray(x):
-        c = x["config"]
-        add("raydium", x["id"], x["mintA"], x["mintB"], x["mintA"]["decimals"], x["mintB"]["decimals"], x["price"], x["feeRate"],
-            1 - (c["protocolFeeRate"] + c["fundFeeRate"]) / 1e6, x["tvl"], x.get("hasDynamicFee"))
-
-    def add_orca(x):
-        add("orca", x["address"], x["tokenA"], x["tokenB"], x["tokenA"]["decimals"], x["tokenB"]["decimals"], float(x["price"]),
-            x["feeRate"] / 1e6, 1 - x["protocolFeeRate"] / 1e4, float(x["tvlUsdc"] or 0), x.get("adaptiveFeeEnabled"))
-
-    for pg in range(1, 7):
-        r = http(f"{RAY}/pools/info/list?poolType=concentrated&poolSortField=volume30d&sortType=desc&pageSize=250&page={pg}")
-        for x in ((r or {}).get("data") or {}).get("data", []):
-            add_ray(x)
-    cur = ""
-    for _i in range(6):
-        r = http(f"{ORCA}/pools?sortBy=volume&sortDirection=desc&size=100{cur}")
-        for x in (r or {}).get("data", []):
-            add_orca(x)
-        m = (r or {}).get("meta") or {}
-        nx = (m.get("cursor") or {}).get("next") or m.get("next")
-        if not nx:
-            break
-        cur = f"&next={nx}"
-    urls = []                                      # todos los pools de cada mint, también los hoy vacíos
-    for m in list(mints):
-        urls += [(m, f"{RAY}/pools/info/mint?mint1={m}&poolType=concentrated&poolSortField=default&sortType=desc&pageSize=100&page=1"),
-                 (m, f"{ORCA}/pools?token={m}&size=50")]
-    with ThreadPoolExecutor(6) as ex:
-        res = list(ex.map(lambda z: http(z[1]), urls))
-    for (mint, u), r in zip(urls, res):
-        if r is None:
-            raise SystemExit(f"sin respuesta: {u}")
-        if u.startswith(RAY):
-            for x in (r.get("data") or {}).get("data", []):
-                add_ray(x)
-        else:
-            for x in r.get("data", []):
-                if mint in (x["tokenMintA"], x["tokenMintB"]):
-                    add_orca(x)
-    print(f"candidatos {len(cand)} de {len(mints)} mints", flush=True)
-    save(OUT / "candidates.json", list(cand.values()))
+    cand = list_pools()
+    if cand is None:
+        raise SystemExit("una fuente no respondió: repetir")
+    save(OUT / "candidates.json", cand)
+    print(f"candidatos {len(cand)}", flush=True)
 
 
 def step_filter(_):
