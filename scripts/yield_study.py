@@ -23,7 +23,8 @@ sys.path.insert(0, str(ROOT))
 from yieldfarm import policy as pol          # noqa: E402
 from yieldfarm.edge import Range             # noqa: E402
 
-OUT = ROOT / "cache" / "yield"
+OUT = ROOT / "cache" / os.environ.get("YIELD_OUT", "yield")
+DAYS = int(os.environ.get("YIELD_DAYS", "150"))
 HOUR, DAY = 3600, 86400
 WARM = 14
 SWAP = {"METAx": .0028, "QQQx": .0017, "MSFTx": .0013, "GOOGLx": .0011, "ANT": .0005, "NVDAx": .0005, "SPYx": .0005, "TSLAx": .0005,
@@ -90,19 +91,20 @@ def load_pool(p, t0, nd):
     px[bad] = np.nan
     gap[bad] = np.nan
     px = _ffill(px, 72)
+    prem = px / pp / np.repeat(ref, 24) - 1                      # sobreprecio del pool en la hora, frente a la mediana previa
     fee_h = v * p["fee"] * p["lp"] * mult
     r = np.diff(np.log(pp), prepend=np.nan)
     rd, fd = r.reshape(nd, 24), fee_h.reshape(nd, 24)
     var = np.where(np.isnan(rd).sum(1) <= 2, np.nansum(rd ** 2, 1), np.nan)
     up = np.full(nh, np.nan)
     up[24:] = pp[24:] / pp[:-24] - 1
-    return dict(p, px=px, pp=pp, fu=fu, fee_h=fee_h, D=D, Df=_ffill(D, 3), var=var, fee_d=fd.sum(1), up_d=np.nanmax(np.where(np.isnan(up), -1, up).reshape(nd, 24), 1),
+    return dict(p, prem=prem, px=px, pp=pp, fu=fu, fee_h=fee_h, D=D, Df=_ffill(D, 3), var=var, fee_d=fd.sum(1), up_d=np.nanmax(np.where(np.isnan(up), -1, up).reshape(nd, 24), 1),
                 fund_d=fu.reshape(nd, 24).sum(1), pv_d=pv.reshape(nd, 24).sum(1), swap=_swap(p), gap_d=_ffill(gap, 24).reshape(nd, 24)[:, -1], wicks=int(bad.sum()))
 
 
 def signals(s, nd):
     """Por día `d`, con datos hasta el cierre de `d−1`: margen 14 d, σ, peor subida 24 h, funding anual, densidad, separación."""
-    out = np.full((nd, 6), np.nan)
+    out = np.full((nd, 9), np.nan)                              # 6 margen sin picos, 7 margen 3 d, 8 margen 7 d
     for d in range(WARM, nd):
         a = slice(d - WARM, d)
         ok = ~np.isnan(s["Df"][a]) & ~np.isnan(s["var"][a])
@@ -110,7 +112,14 @@ def signals(s, nd):
             continue
         lvr = (s["Df"][a] * s["var"][a] / 2).sum()
         out[d] = (s["fee_d"][a].sum() / lvr if lvr > 0 else np.nan, math.sqrt(s["var"][a].mean()), s["up_d"][max(0, d - 60):d].max(),
-                  s["fund_d"][a].mean() * 365, s["Df"][d - 1], s["gap_d"][d - 1])
+                  s["fund_d"][a].mean() * 365, s["Df"][d - 1], s["gap_d"][d - 1]) + (np.nan,) * 3
+        if lvr > 0:
+            f = s["fee_d"][a]
+            out[d, 6] = min(f.sum(), np.minimum(f, 2 * np.median(f)).sum()) / lvr
+            for c, k in ((7, 3), (8, 7)):
+                b = slice(d - k, d)
+                q = (s["Df"][b] * s["var"][b] / 2).sum()
+                out[d, c] = s["fee_d"][b].sum() / q if q > 0 else np.nan
     return out
 
 
@@ -120,9 +129,21 @@ def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None, held=None):
     cash, pos, cool = capital, {}, {}
     eq, by, st = np.zeros(nh - n0), collections.defaultdict(float), collections.Counter()
     fl = P.floor / 8760
+    col = 6 if P.robust else 0
+    mkt = [np.nanmedian(z) if (z := [g[d, 8] for g in sig if pol.eligible(g[d, 4], g[d, 5], P)]) else 0 for d in range(nd)] if P.market_floor else None
+
+    def est(i, d, size):
+        g, s = sig[i][d], S[i]
+        m = pol.expected_margin(g[col] / rival, P) if score is None else score[i][d]
+        return pol.net_apr(m, g[4] * rival, g[1], g[3], s["swap"], size, g[2], P)
+
     for h in range(n0, nh):
         d, hod = h // 24, h % 24
         wd = ((h * HOUR + T0) // DAY + 3) % 7                    # 0 = lunes
+        if P.rotate and hod == 0:
+            turn = _rotate(S, sig, pos, cool, P, h, d, est, col)
+        else:
+            turn = {}
         off = P.weekend_flat and (wd == 5 or (wd == 6) or (wd == 4 and hod >= 21))
         cash *= 1 + fl
         for i in list(pos):
@@ -133,14 +154,14 @@ def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None, held=None):
             q["pp"] = pp
             own = q["r"].density(q["x"]) * q["size"]             # comisión con la densidad del tramo de partida
             # con varias lecturas en el día (`Dk`), promedio de la parte propia en cada una
-            fee = s["fee_h"][h] * _share(own, s.get("Dk", {}).get(d) or (s["Dt"][d],), rival) if own else 0
+            fee = s["fee_h"][h] * _share(own, s.get("Dk", {}).get(d) or (_near(s["Dt"], d) if SMOOTH else (s["Dt"][d],)), rival) if own else 0
             if held is not None:
                 held.add((s["id"], d))
             q["fee"] += fee
             q["x"] = x
             val = q["r"].value(x) * q["size"]
             m = pol.expected_margin(sig[i][d, 0] / rival, P) if not math.isnan(sig[i][d, 0]) else 0
-            why = pol.exit_reason(x, q["w"], m, P) or ("weekend" if off else None) or ("end" if h == nh - 1 else None)
+            why = pol.exit_reason(x, q["w"], m, P) or ("fast" if sig[i][d, 7] / rival < P.fast_exit else None) or ("rotate" if i in turn else None) or ("weekend" if off else None) or ("end" if h == nh - 1 else None)
             tgt = pol.hedge_target(q["r"].token(x), q["r"].token(0), P) * q["size"]
             if why:
                 tok = q["r"].token(x) * q["size"] * math.exp(x)
@@ -159,17 +180,19 @@ def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None, held=None):
                 q["short"] = tgt
                 st["rehedge"] += 1
         equity = cash + sum(q["cap"] + _mtm(q) for q in pos.values())
-        if len(pos) < P.slots and not off and h < nh - 24:
+        if len(pos) < P.slots and not off and h < nh - 24 and not (mkt and mkt[d] / rival < P.market_floor):
             busy = {S[i]["perp"] for i in pos}
             best = []
             for i, s in enumerate(S):
                 g = sig[i][d]
                 if s["perp"] in busy or cool.get(i, 0) > h or math.isnan(g[0]) or math.isnan(s["px"][h]) or math.isnan(s["pp"][h]):
                     continue
-                if not pol.eligible(g[4], g[5], P):
+                if not pol.eligible(g[4], g[5], P) or s["swap"] > P.max_swap or math.isnan(g[col]) or (P.max_premium < 1 and not s["prem"][h] <= P.max_premium):
+                    continue
+                if g[7] / rival < P.fast_exit:
                     continue
                 size = equity * P.slot_frac / pol.capital_ratio(pol.leverage(pol.width(g[1], P), g[2], P), P)
-                m = pol.expected_margin(g[0] / rival, P) if score is None else score[i][d]
+                m = pol.expected_margin(g[col] / rival, P) if score is None else score[i][d]
                 if math.isnan(m):
                     continue
                 e = pol.net_apr(m, g[4] * rival, g[1], g[3], s["swap"], size, g[2], P)
@@ -194,8 +217,33 @@ def run(S, sig, P, capital, start_day, nd, rival=1.0, score=None, held=None):
     return eq, dict(by), dict(st)
 
 
+def _rotate(S, sig, pos, cool, P, h, d, est, col):
+    """Posiciones (≥ 24 h) que conviene cambiar hoy por otro pool que ya cumple la entrada; cada candidato sirve para una."""
+    cand, out, busy = [], {}, {S[i]["perp"] for i in pos}
+    for i, s in enumerate(S):
+        g = sig[i][d]
+        if s["perp"] in busy or cool.get(i, 0) > h or math.isnan(g[0]) or math.isnan(g[col]) or not pol.eligible(g[4], g[5], P) or s["swap"] > P.max_swap \
+                or g[7] < P.fast_exit or (P.max_premium < 1 and not s["prem"][h] <= P.max_premium):
+            continue
+        e = est(i, d, 1500)
+        if pol.should_enter(e, P):
+            cand.append((e["net"], i))
+    cand.sort(reverse=True)
+    held = sorted((est(i, d, q["size"])["net"] if not math.isnan(sig[i][d][col]) else -1.0, i) for i, q in pos.items() if h - q["h"] >= 24)
+    for (nh_, i), (nn, j) in zip(held, cand):
+        if pol.should_rotate(nh_, nn, S[i]["swap"], S[j]["swap"], P):
+            out[i] = j
+    return out
+
+
 def _share(own, Ds, rival):
     return sum(own / (D * rival + own) for D in Ds) / len(Ds)
+
+
+def _near(Dt, d):
+    """Lecturas del día, el anterior y el siguiente (solo para cobrar, no para decidir)."""
+    v = [x for x in Dt[max(0, d - 1):d + 2] if x < np.inf]
+    return v if v and Dt[d] < np.inf else (Dt[d],)
 
 
 def _mtm(q):
@@ -203,6 +251,7 @@ def _mtm(q):
 
 
 T0 = 0
+SMOOTH = os.environ.get("YIELD_SMOOTH", "0") == "1"
 INTRA = os.environ.get("YIELD_INTRA", "1") == "1"      # usar las lecturas intradía de los días en posición
 
 
@@ -210,7 +259,7 @@ def prepare(kind="tradfi"):
     global T0
     meta = json.loads((OUT / "pools.json").read_text())
     d_end = meta["asof"] // DAY * DAY
-    nd = 150
+    nd = DAYS
     T0 = d_end - nd * DAY
     S = [s for s in (load_pool(p, T0, nd) for p in meta["pools"] if p["kind"] == kind) if s is not None and (~np.isnan(s["D"])).sum() >= WARM]
     intra = json.loads((OUT / "liq_intra.json").read_text()) if INTRA and (OUT / "liq_intra.json").exists() else {}
@@ -263,7 +312,7 @@ def summarize(rs, capital):
     k = len(rs)
     return dict(apr=(e[-1] - 1) * 8760 / n, lo=lo, hi=hi, worst=w.min(), dd=float((e / np.maximum.accumulate(e) - 1).min()), weeks_neg=int((w < 0).sum()),
                 weeks=len(w), top=top[0], top_share=top[1] / pos if pos > 0 else float("nan"), use=st["slot_h"] / k / n / 3, opens=st["open"] / k,
-                hold=st["hold_h"] / max(1, st["open"]), exits={x: round(st[x] / k, 1) for x in ("lower", "upper", "margin", "weekend", "end")},
+                hold=st["hold_h"] / max(1, st["open"]), exits={x: round(st[x] / k, 1) for x in ("lower", "upper", "margin", "fast", "rotate", "weekend", "end") if st[x]},
                 by={a: round(v / k / capital, 4) for a, v in by.most_common()}, weekly=[round(float(x), 5) for x in w], lev=st["lev"] / max(1, st["open"]))
 
 

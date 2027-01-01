@@ -12,6 +12,7 @@ import base64
 import collections
 import hashlib
 import json
+import os
 import math
 import struct
 import threading
@@ -22,14 +23,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "cache" / "yield"
+OUT = ROOT / "cache" / os.environ.get("YIELD_OUT", "yield")          # otra carpeta = otro periodo
 RPC = "https://api.mainnet-beta.solana.com"
 FAPI = "https://fapi.binance.com"
 GECKO = "https://api.geckoterminal.com/api/v2/networks/solana/pools"
 RAY = "https://api-v3.raydium.io"
 ORCA = "https://api.orca.so/v2/solana"
 HOUR, DAY = 3600, 86400
-DAYS = 150
+DAYS = int(os.environ.get("YIELD_DAYS", "150"))
 GECKO_RATE = 0.16               # medido: unas 10 llamadas por minuto
 ANCHOR_HOUR = 21                 # UTC: cierre de la sesión de EE. UU., cuando se concentra el volumen
 STABLE = {"USDC", "USDT", "USDG", "USD1", "PYUSD"}

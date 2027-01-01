@@ -31,6 +31,13 @@ class Policy:
     perp_cost: float = 0.0007      # por lado
     gas: float = 0.02              # USD por transacción
     tx_cycle: int = 6
+    # v2 (`reports/prereg_yield_v2_20261231.md`); los valores por defecto las dejan apagadas
+    robust: bool = False           # R1: margen sin picos de comisión
+    max_swap: float = 1.0          # R2: costo máximo por lado
+    max_premium: float = 1.0       # R3: sobreprecio del pool frente al perp al entrar
+    fast_exit: float = 0.0         # R4: sale si el margen de 3 días baja de aquí
+    rotate: float = 0.0            # R5: veces que la ventaja de 7 días debe cubrir el costo del cambio
+    market_floor: float = 0.0      # R7: mediana mínima del margen de 7 días de los elegibles
 
 
 def expected_margin(m14: float, p: Policy) -> float:
@@ -80,6 +87,16 @@ def eligible(density: float, gap: float, p: Policy) -> bool:
 
 def should_enter(est: dict, p: Policy) -> bool:
     return est["margin"] > p.enter_margin and est["net"] > p.floor + p.premium
+
+
+def switch_cost(swap_cost: float, p: Policy) -> float:
+    """Costo de deshacer una posición (medio LP en token), sobre el LP."""
+    return 0.5 * (swap_cost + p.perp_cost)
+
+
+def should_rotate(net_held: float, net_new: float, swap_held: float, swap_new: float, p: Policy) -> bool:
+    """La ventaja neta anual, acumulada en 7 días, debe cubrir `rotate` veces salir de una y entrar en otra."""
+    return p.rotate > 0 and (net_new - net_held) * 7 / 365 > p.rotate * (switch_cost(swap_held, p) + switch_cost(swap_new, p))
 
 
 def exit_reason(x: float, w: float, margin_now: float, p: Policy):

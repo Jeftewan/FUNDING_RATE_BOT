@@ -21,7 +21,7 @@ def pool(seed, fee_mult=3.0, perp="AUSDT", drift=0.0):
     up[24:] = pp[24:] / pp[:-24] - 1
     return dict(id=str(seed), sym="A", perp=perp, kind="tradfi", venue="raydium", fee=.0025, lp=.84, dyn=False, px=pp.copy(), pp=pp, fu=np.zeros(n), fee_h=fee_h,
                 D=D, Df=D.copy(), Dt=D.copy(), var=var, fee_d=fee_h.reshape(ND, 24).sum(1), up_d=up.reshape(ND, 24).max(1), fund_d=np.zeros(ND),
-                pv_d=np.full(ND, 1e8), gap_d=np.zeros(ND), swap=.0005)
+                pv_d=np.full(ND, 1e8), gap_d=np.zeros(ND), swap=.0005, prem=np.zeros(n))
 
 
 def go(S, end=ND, P=ys.BASE):
@@ -44,6 +44,35 @@ def test_cambiar_el_futuro_no_cambia_el_pasado():
                   fee_rate=.0025, dynamic=False, is_tradfi=True, is_orca=False) for s in (A[0], B[0])]
         x, y = (ft.build(z, d) for z in q)
         assert (x is None) == (y is None) and (x is None or np.allclose(x, y))
+
+
+def test_reglas_v2_no_miran_el_futuro():
+    from dataclasses import replace
+    P = replace(ys.BASE, robust=True, max_swap=.002, max_premium=.001, fast_exit=1.0, rotate=2.0, width_k=1.5, market_floor=.5)
+    A, B, cut = [pool(1, 1.6), pool(2, 3.0, perp="BUSDT")], [pool(1, 1.6), pool(2, 3.0, perp="BUSDT")], 30
+    for s in B:
+        for k in ("px", "pp", "fee_h"):
+            s[k][cut * 24:] *= 1.7
+        for k in ("Df", "Dt", "var", "fee_d", "up_d"):
+            s[k][cut:] *= 3
+        s["prem"][cut * 24:] = .5
+    (a, _, st), (b, _, _) = go(A, P=P), go(B, P=P)
+    h = (cut - ys.WARM) * 24
+    assert st["open"] >= 1 and np.allclose(a[:h], b[:h])
+
+
+def test_margen_sin_picos_descuenta_un_dia_suelto():
+    s = pool(5, 1.0)
+    s["fee_d"][20] *= 30
+    g = ys.signals(s, ND)[25]
+    assert g[0] > 2 * g[6] and ys.signals(pool(5, 1.0), ND)[25][6] == pytest.approx(ys.signals(pool(5, 1.0), ND)[25][0])
+
+
+def test_rotar_solo_si_la_ventaja_cubre_el_cambio():
+    from dataclasses import replace
+    P = replace(ys.BASE, rotate=2.0)
+    f = ys.pol.should_rotate
+    assert not f(.1, 5.0, .001, .001, ys.BASE) and not f(.10, .12, .0005, .0005, P) and f(.10, .60, .0005, .0005, P) and not f(.10, .60, .01, .01, P)
 
 
 def test_margen_alto_gana_y_margen_uno_no_opera():
